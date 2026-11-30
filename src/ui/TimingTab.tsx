@@ -1,8 +1,9 @@
 import { memo, useMemo, useRef, useState } from 'react';
 import type { TimedChar, TimingResult } from '../core/timing';
-import type { CharInfo, CharOverride, Overrides, TimingSettings } from '../core/types';
+import type { CharInfo, CharOverride, GroupEdit, GroupEdits, Overrides, TimingSettings } from '../core/types';
 import { CharEditPanel, displayChar } from './CharEditPanel';
 import { Button, Toggle } from './common';
+import { GroupView } from './GroupView';
 
 type Patch = { [K in keyof CharOverride]?: CharOverride[K] | undefined };
 
@@ -26,6 +27,11 @@ export function TimingTab({
   onReset,
   onResetAll,
   onPlayFrom,
+  maxChars,
+  groupEdits,
+  onGroupEdits,
+  onResetAllGroups,
+  onOpenSettings,
 }: {
   infos: CharInfo[];
   result: TimingResult;
@@ -35,7 +41,13 @@ export function TimingTab({
   onReset: (indices: number[]) => void;
   onResetAll: () => void;
   onPlayFrom: (i: number) => void;
+  maxChars: number;
+  groupEdits: GroupEdits;
+  onGroupEdits: (changes: Record<number, GroupEdit | null>) => void;
+  onResetAllGroups: () => void;
+  onOpenSettings: () => void;
 }) {
+  const [view, setView] = useState<'chars' | 'groups'>(maxChars > 1 ? 'groups' : 'chars');
   const [selected, setSelected] = useState<number[]>([]);
   const [multi, setMulti] = useState(false);
   const anchor = useRef<number | null>(null);
@@ -105,7 +117,53 @@ export function TimingTab({
 
   const manualCount = Object.keys(overrides).length;
 
+  const viewSwitch = (
+    <div className="mb-2 flex flex-wrap items-center gap-2">
+      <div className="flex overflow-hidden rounded-md border border-neutral-300 text-sm dark:border-neutral-600" role="group" aria-label="表示単位">
+        {(['chars', 'groups'] as const).map((v) => (
+          <button
+            key={v}
+            className={`px-3 py-1.5 ${view === v ? 'bg-indigo-600 text-white' : 'bg-white dark:bg-neutral-800'}`}
+            onClick={() => setView(v)}
+            aria-pressed={view === v}
+            data-testid={`view-${v}`}
+          >
+            {v === 'chars' ? '文字単位' : '表示グループ'}
+          </button>
+        ))}
+      </div>
+      <span className="text-xs text-neutral-500">{maxChars === 1 ? '現在は 1 文字表示です' : `最大 ${maxChars} 文字表示`}</span>
+    </div>
+  );
+
+  if (view === 'groups') {
+    return (
+      <div>
+        {viewSwitch}
+        {maxChars === 1 ? (
+          <div className="rounded-lg border border-neutral-200 bg-white p-4 text-sm dark:border-neutral-700 dark:bg-neutral-900">
+            <p className="mb-2">1 文字表示では、表示グループは 1 文字ずつです。</p>
+            <Button onClick={onOpenSettings}>設定タブで最大 2・3 文字表示を選ぶ</Button>
+          </div>
+        ) : (
+          <GroupView
+            infos={infos}
+            result={result}
+            groupEdits={groupEdits}
+            maxChars={maxChars}
+            onGroupEdits={onGroupEdits}
+            onApply={onApply}
+            onPlayFrom={onPlayFrom}
+            onResetAllGroups={onResetAllGroups}
+          />
+        )}
+      </div>
+    );
+  }
+
   return (
+    <div>
+    {viewSwitch}
     <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_340px]">
       <div className="min-w-0">
         <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -136,7 +194,8 @@ export function TimingTab({
 
         {paras.length === 0 && <p className="py-8 text-center text-neutral-500">原稿を入力してください。</p>}
 
-        <div className="flex flex-col gap-3">
+        {/* 編集パネル（画面下部）を開いている間は、下に余白を足してどの文字も上へスクロールできるようにする */}
+        <div className="flex flex-col gap-3" style={selected.length ? { paddingBottom: '60vh' } : undefined}>
           {paras.map((p, pi) => {
             const pc = collapsedP.has(p.id);
             return (
@@ -222,6 +281,7 @@ export function TimingTab({
           <p className="text-sm text-neutral-500">文字を選択すると、読み仮名・発音の長さ・表示時間・停止時間・息継ぎを編集できます。</p>
         )}
       </aside>
+    </div>
     </div>
   );
 }

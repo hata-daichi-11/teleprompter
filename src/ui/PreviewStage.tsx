@@ -72,7 +72,7 @@ export function PreviewStage({
       >
         <div className="pointer-events-none absolute inset-y-0 w-px bg-sky-400/40" style={{ left: `${display.posX}%` }} />
         <div className="pointer-events-none absolute inset-x-0 h-px bg-sky-400/40" style={{ top: `${display.posY}%` }} />
-        <div style={charBoxStyle(display, scale)}>{sample}</div>
+        <div style={charBoxStyle(display, scale, vp.w)} data-testid="preview-char">{sample}</div>
         {display.showTime && (
           <div
             style={{

@@ -1,12 +1,11 @@
 import { splitGraphemes } from './text';
-import type { Overrides } from './types';
 
 /**
  * 原稿の編集に合わせて文字ごとの設定を移動する。
  * 変更前後で一致する先頭部分・末尾部分の文字に付いた設定は保持し、
  * 変更された範囲の文字の設定は破棄する。
  */
-export function remapOverrides(oldText: string, newText: string, overrides: Overrides): Overrides {
+export function remapOverrides<T>(oldText: string, newText: string, overrides: Record<number, T>): Record<number, T> {
   const keys = Object.keys(overrides);
   if (keys.length === 0 || oldText === newText) return overrides;
   const a = splitGraphemes(oldText).map((g) => g.ch);
@@ -16,7 +15,7 @@ export function remapOverrides(oldText: string, newText: string, overrides: Over
   let q = 0;
   while (q < a.length - p && q < b.length - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++;
   const shift = b.length - a.length;
-  const out: Overrides = {};
+  const out: Record<number, T> = {};
   for (const k of keys) {
     const i = Number(k);
     if (i < p) out[i] = overrides[i];

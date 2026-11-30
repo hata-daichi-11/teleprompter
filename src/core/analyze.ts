@@ -22,6 +22,8 @@ export interface DictToken {
   /** 発音（「は」→「ワ」など） */
   pronunciation?: string;
   pos?: string;
+  /** 品詞細分類 1 */
+  posDetail?: string;
 }
 
 /** 読み仮名を取得する辞書（kuromoji またはその代替） */
@@ -138,6 +140,7 @@ export function analyzeText(text: string, dict: ReadingDictionary): CharInfo[] {
       ? [{ reading: numReading, morae: countMorae(numReading), estimated: false }]
       : evenSplit(intChars, numReading);
     intIdx.forEach((x, n) => assign(x, split[n], word));
+    for (const x of [...intIdx, ...fracIdx, ...(dotIdx >= 0 ? [dotIdx] : [])]) infos[x].pos = 'number';
     for (const s of sepIdx) {
       infos[s].kind = 'silent';
       infos[s].pause = undefined;
@@ -188,6 +191,12 @@ export function analyzeText(text: string, dict: ReadingDictionary): CharInfo[] {
       let reading = tk.reading;
       if (tk.pos === '助詞' && (tk.surface === 'は' || tk.surface === 'へ') && validReading(tk.pronunciation)) {
         reading = tk.pronunciation;
+      }
+      for (const x of all) {
+        if (infos[x].pos === undefined) {
+          infos[x].pos = tk.pos;
+          infos[x].posDetail = tk.posDetail;
+        }
       }
       if (validReading(reading)) {
         const chars = all.map((x) => norm[x] || infos[x].ch);

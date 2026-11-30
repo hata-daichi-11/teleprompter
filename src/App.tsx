@@ -6,7 +6,7 @@ import { IS_FILE_PROTOCOL, SINGLE_FILE } from './buildInfo';
 import { DEFAULT_SETTINGS, SAMPLE_TEXT, newScript } from './core/defaults';
 import { cleanOverride, remapOverrides } from './core/overrides';
 import { computeTiming } from './core/timing';
-import type { CharInfo, CharOverride, DisplaySettings, ScriptDoc, Settings, TimingSettings } from './core/types';
+import type { CharInfo, CharOverride, DisplaySettings, GroupEdit, ScriptDoc, Settings, TimingSettings } from './core/types';
 import { memoryKV, openBestKV } from './storage/kv';
 import { buildExport, downloadFile, parseImportJson, scriptFromText } from './storage/importExport';
 import { Repository, type ScriptMeta } from './storage/repository';
@@ -116,8 +116,16 @@ export default function App() {
         mode: doc?.mode ?? 'target',
         targetMs: doc?.targetMs ?? 60000,
         baseMsPerMora: doc?.baseMsPerMora ?? 150,
+        grouping: {
+          maxChars: settings.display.maxChars,
+          auto: settings.timing.autoGroup,
+          attachParticles: settings.timing.attachParticles,
+          preferCompounds: settings.timing.preferCompounds,
+          gapMs: settings.timing.groupGapMs,
+        },
+        groupEdits: doc?.groupEdits ?? {},
       }),
-    [infos, doc?.overrides, doc?.mode, doc?.targetMs, doc?.baseMsPerMora, settings.timing],
+    [infos, doc?.overrides, doc?.groupEdits, doc?.mode, doc?.targetMs, doc?.baseMsPerMora, settings.timing, settings.display.maxChars],
   );
 
   // ---- 自動保存 ----
@@ -175,7 +183,27 @@ export default function App() {
     });
   }, []);
 
-  const onText = (t: string) => updateDoc((d) => ({ ...d, text: t, overrides: remapOverrides(d.text, t, d.overrides) }));
+  const onText = (t: string) =>
+    updateDoc((d) => ({
+      ...d,
+      text: t,
+      overrides: remapOverrides(d.text, t, d.overrides),
+      groupEdits: remapOverrides(d.text, t, d.groupEdits ?? {}),
+    }));
+
+  /** 表示グループの区切りを変更（null は自動に戻す） */
+  const setGroupEdits = useCallback(
+    (changes: Record<number, GroupEdit | null>) =>
+      updateDoc((d) => {
+        const ge = { ...(d.groupEdits ?? {}) };
+        for (const [k, v] of Object.entries(changes)) {
+          if (v === null) delete ge[Number(k)];
+          else ge[Number(k)] = v;
+        }
+        return { ...d, groupEdits: ge };
+      }),
+    [updateDoc],
+  );
 
   const applyOverrides = useCallback(
     (indices: number[], patch: Patch) =>
@@ -341,7 +369,11 @@ export default function App() {
     );
   }
 
-  const sample = infos.find((c) => c.kind === 'speech')?.ch ?? 'あ';
+  // プレビューの見本：最大文字数のグループ（なければ最初のグループ）
+  const sample =
+    (result.groups.find((g) => g.chars.length === settings.display.maxChars) ?? result.groups[0])?.text ??
+    infos.find((c) => c.kind === 'speech')?.ch ??
+    'あ';
   const tabBtn = (t: Tab, label: string) => (
     <button
       key={t}
@@ -429,6 +461,11 @@ export default function App() {
             onApply={applyOverrides}
             onReset={resetOverrides}
             onResetAll={() => updateDoc((d) => ({ ...d, overrides: {} }))}
+            maxChars={settings.display.maxChars}
+            groupEdits={doc.groupEdits ?? {}}
+            onGroupEdits={setGroupEdits}
+            onResetAllGroups={() => updateDoc((d) => ({ ...d, groupEdits: {} }))}
+            onOpenSettings={() => setTab('settings')}
             onPlayFrom={(i) => void startPlay(i)}
           />
         )}

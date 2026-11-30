@@ -25,6 +25,10 @@ export interface CharInfo {
   word: number;
   sentence: number;
   paragraph: number;
+  /** 品詞（形態素解析の結果。数字は 'number'）。表示グループの区切りに使う */
+  pos?: string;
+  /** 品詞細分類 1（接尾・非自立など） */
+  posDetail?: string;
 }
 
 /** 文字ごとの手動設定 */
@@ -46,6 +50,10 @@ export interface CharOverride {
 }
 
 export type Overrides = Record<number, CharOverride>;
+
+/** 'break' = ここで必ず区切る / 'join' = ここでは区切らない */
+export type GroupEdit = 'break' | 'join';
+export type GroupEdits = Record<number, GroupEdit>;
 
 export type TimeMode = 'target' | 'speed';
 
@@ -69,6 +77,14 @@ export interface TimingSettings {
   backChars: number;
   /** 再開時にもカウントダウンする */
   countdownOnResume: boolean;
+  /** 自然な区切りによる自動分割（最大 2・3 文字表示） */
+  autoGroup: boolean;
+  /** 助詞・助動詞を直前の語にまとめる */
+  attachParticles: boolean;
+  /** 熟語・複合語を優先してまとめる */
+  preferCompounds: boolean;
+  /** グループ間の余白時間（ms） */
+  groupGapMs: number;
 }
 
 export type TimePosition =
@@ -100,6 +116,10 @@ export interface DisplaySettings {
   autoHideControls: boolean;
   /** 操作ボタンを表示する（false の場合は画面タップで一時的に表示） */
   showControls: boolean;
+  /** 最大同時表示文字数（1 = 従来の一文字表示） */
+  maxChars: 1 | 2 | 3;
+  /** 文字間隔（em） */
+  letterSpacing: number;
 }
 
 export interface Settings {
@@ -116,6 +136,8 @@ export interface ScriptDoc {
   /** 速度固定モードの 1 モーラあたりの時間（基本表示間隔） */
   baseMsPerMora: number;
   overrides: Overrides;
+  /** 表示グループの手動の区切り（キー: 区切りの直前の文字のインデックス） */
+  groupEdits: GroupEdits;
   createdAt: number;
   updatedAt: number;
 }

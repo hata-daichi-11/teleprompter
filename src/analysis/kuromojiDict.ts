@@ -70,6 +70,7 @@ interface KTokenizer {
   tokenize(text: string): {
     surface_form: string;
     pos: string;
+    pos_detail_1?: string;
     reading?: string;
     pronunciation?: string;
   }[];
@@ -115,6 +116,7 @@ export function kuromojiDictionary(t: KTokenizer): ReadingDictionary {
         reading: x.reading,
         pronunciation: x.pronunciation,
         pos: x.pos,
+        posDetail: x.pos_detail_1,
       }));
     },
     kanjiReadings(ch: string): string[] {

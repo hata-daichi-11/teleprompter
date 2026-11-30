@@ -8,6 +8,8 @@ export interface Snapshot {
   position: number;
   /** 表示中の文字（-1 は無表示） */
   char: number;
+  /** 表示する文字列（グループ表示のとき） */
+  text?: string;
   /** カウントダウン残り（ms） */
   countdownLeft: number;
   totalMs: number;
@@ -139,6 +141,7 @@ export class PlaybackEngine {
       state: this.state,
       position: this.pos,
       char: seg >= 0 ? this.segments[seg].char : -1,
+      text: seg >= 0 ? this.segments[seg].text : undefined,
       countdownLeft: this.state === 'countdown' ? Math.max(0, this.countdownEnd - now) : 0,
       totalMs: this.total,
       rate: this.opts.rate,

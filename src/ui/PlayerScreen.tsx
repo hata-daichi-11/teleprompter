@@ -53,6 +53,17 @@ export function PlayerScreen(props: PlayerProps) {
   const [rate, setRate] = useState(ts.playbackRate);
   const [notice, setNotice] = useState<string | null>(null);
   const [adjusting, setAdjusting] = useState(false);
+  // 画面幅（向きの変更に追従）。文字枠が画面からはみ出さないよう文字サイズの上限に使う
+  const [stageWidth, setStageWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setStageWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
+  }, []);
   const [awake, setAwake] = useState(true);
   const awakeTimer = useRef<number | undefined>(undefined);
 
@@ -71,7 +82,9 @@ export function PlayerScreen(props: PlayerProps) {
   const startPos = useMemo(() => {
     if (props.startChar == null) return 0;
     const c = timing.chars.find((x) => x.i >= props.startChar! && x.displayed);
-    return c ? c.start : 0;
+    if (!c) return 0;
+    // 最大 2・3 文字表示では、その文字を含むグループの先頭から
+    return timing.groups[c.group]?.start ?? c.start;
   }, [props.startChar, timing]);
 
   const isRunning = state === 'playing' || state === 'countdown';
@@ -139,8 +152,8 @@ export function PlayerScreen(props: PlayerProps) {
       let text = '';
       const countdown = snap.state === 'countdown';
       if (countdown) text = String(Math.max(1, Math.ceil(snap.countdownLeft / 1000)));
-      else if (snap.char >= 0) text = L.infos[snap.char]?.ch ?? '';
-      else if (L.adjusting) text = sampleChar(L.infos);
+      else if (snap.char >= 0) text = snap.text ?? L.infos[snap.char]?.ch ?? '';
+      else if (L.adjusting) text = sampleText(L.infos, L.timing);
       if (text !== lastText && charRef.current) {
         charRef.current.textContent = text;
         lastText = text;
@@ -330,7 +343,7 @@ export function PlayerScreen(props: PlayerProps) {
   const controlsVisible = adjusting || (isRunning ? (display.autoHideControls ? awake : display.showControls || awake) : display.showControls || awake);
   controlsVisibleRef.current = controlsVisible;
 
-  const boxStyle = charBoxStyle(display);
+  const boxStyle = charBoxStyle(display, 1, stageWidth);
   const btn =
     'inline-flex h-12 min-w-[48px] items-center justify-center gap-1 rounded-full bg-white/10 px-3 text-sm font-medium text-white backdrop-blur active:bg-white/25 hover:bg-white/20';
 
@@ -476,8 +489,10 @@ export function PlayerScreen(props: PlayerProps) {
   );
 }
 
-function sampleChar(infos: CharInfo[]): string {
-  return infos.find((c) => c.kind === 'speech')?.ch ?? 'あ';
+/** 位置調整中に表示する見本（最大文字数のグループがあればそれを使う） */
+function sampleText(infos: CharInfo[], timing: TimingResult): string {
+  const longest = timing.groups.find((g) => g.chars.length === timing.maxChars) ?? timing.groups[0];
+  return longest?.text ?? infos.find((c) => c.kind === 'speech')?.ch ?? 'あ';
 }
 
 function clamp(v: number, lo: number, hi: number) {

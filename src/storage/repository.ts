@@ -15,9 +15,11 @@ export interface ScriptMeta {
 
 /** 設定を既定値とマージ（項目追加に備える） */
 export function normalizeSettings(s: Partial<Settings> | undefined): Settings {
+  const display = { ...DEFAULT_SETTINGS.display, ...(s?.display ?? {}) };
+  if (![1, 2, 3].includes(display.maxChars)) display.maxChars = 1;
   return {
     timing: { ...DEFAULT_SETTINGS.timing, ...(s?.timing ?? {}) },
-    display: { ...DEFAULT_SETTINGS.display, ...(s?.display ?? {}) },
+    display,
   };
 }
 
@@ -28,9 +30,15 @@ export function normalizeScript(s: Partial<ScriptDoc>): ScriptDoc {
     const i = Number(k);
     if (Number.isInteger(i) && i >= 0 && v && typeof v === 'object') overrides[i] = v;
   }
+  const groupEdits: ScriptDoc['groupEdits'] = {};
+  for (const [k, v] of Object.entries(s.groupEdits ?? {})) {
+    const i = Number(k);
+    if (Number.isInteger(i) && i >= 0 && (v === 'break' || v === 'join')) groupEdits[i] = v;
+  }
   return {
     ...base,
     ...s,
+    groupEdits,
     id: typeof s.id === 'string' && s.id ? s.id : base.id,
     title: typeof s.title === 'string' ? s.title : base.title,
     text: typeof s.text === 'string' ? s.text : '',

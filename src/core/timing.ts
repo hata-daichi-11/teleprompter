@@ -1,5 +1,6 @@
 import { countMorae } from './text';
-import type { CharInfo, CharOverride, Overrides, ScriptClass, TimeMode, TimingSettings } from './types';
+import { groupRuns, type GroupingOptions } from './grouping';
+import type { CharInfo, CharOverride, GroupEdits, Overrides, ScriptClass, TimeMode, TimingSettings } from './types';
 
 export interface TimedChar {
   i: number;
@@ -24,13 +25,35 @@ export interface TimedChar {
   /** 手動設定があるか */
   manual: boolean;
   breath: boolean;
+  /** この文字の後で必ず区切る（句読点・改行・息継ぎ・停止・表示しない文字の手前） */
+  hardAfter: boolean;
+  /** 属する表示グループ（表示しない文字は -1） */
+  group: number;
+}
+
+/** 表示グループ（1 文字表示では 1 文字ずつ） */
+export interface GroupInfo {
+  /** 文字インデックス（表示順） */
+  chars: number[];
+  text: string;
+  start: number;
+  /** 表示時間（グループ内の文字間の余白を含む） */
+  duration: number;
+  /** グループの後の停止時間 */
+  pauseAfter: number;
+  /** 後ろの区切りの種類 */
+  breakAfter: 'hard' | 'manual' | 'auto' | 'end';
+  /** 手動の設定（表示時間の固定・区切りの指定）があるか */
+  manual: boolean;
 }
 
 export interface Segment {
   start: number;
   end: number;
-  /** 表示する文字のインデックス（-1 は無表示） */
+  /** 表示する文字（グループの先頭）のインデックス（-1 は無表示） */
   char: number;
+  /** 表示する文字列（最大 2・3 文字表示のときのグループ。1 文字表示では省略） */
+  text?: string;
 }
 
 export interface TimingResult {
@@ -51,8 +74,10 @@ export interface TimingResult {
   /** モーラ数合計 */
   moraTotal: number;
   warnings: string[];
-  /** 表示順の文字インデックス */
+  /** 表示順の文字インデックス（グループの先頭） */
   order: number[];
+  groups: GroupInfo[];
+  maxChars: number;
 }
 
 export interface TimingInput {
@@ -62,6 +87,9 @@ export interface TimingInput {
   mode: TimeMode;
   targetMs: number;
   baseMsPerMora: number;
+  /** 最大同時表示文字数とグループ分割の設定（省略時は 1 文字表示） */
+  grouping?: GroupingOptions & { gapMs: number };
+  groupEdits?: GroupEdits;
 }
 
 /** 1 モーラあたり時間の下限（これを下回ると警告） */
@@ -151,6 +179,8 @@ export function computeTiming(input: TimingInput): TimingResult {
       weight,
       manual: hasManual(ov),
       breath: !!ov?.breath,
+      hardAfter: false,
+      group: -1,
     };
   });
 
@@ -159,6 +189,7 @@ export function computeTiming(input: TimingInput): TimingResult {
   let structural = 0;
   let explicit = 0;
   let pauseTotal = 0;
+  let sawHidden = false;
   const gap = Math.max(0, s.interCharGapMs);
   for (let k = 0; k < infos.length; k++) {
     const info = infos[k];
@@ -168,16 +199,20 @@ export function computeTiming(input: TimingInput): TimingResult {
       if (lastDisplayed >= 0) {
         const run = Math.max(structural, gap) + explicit;
         chars[lastDisplayed].pauseAfter = run;
+        // 句読点・改行・息継ぎ・停止の指定・表示しない文字があれば、グループはここで必ず区切る
+        chars[lastDisplayed].hardAfter = sawHidden || structural > 0 || explicit > 0;
         pauseTotal += run;
       }
       structural = 0;
       explicit = 0;
+      sawHidden = false;
       lastDisplayed = k;
       if (ov?.pauseAfterMs !== undefined && info.kind === 'speech') {
         explicit += Math.max(0, ov.pauseAfterMs);
         tc.pauseOwn += Math.max(0, ov.pauseAfterMs);
       }
     } else {
+      sawHidden = true;
       const p = Math.max(0, structuralPause(info, ov, s));
       structural = Math.max(structural, p);
       tc.pauseOwn = p;
@@ -194,6 +229,39 @@ export function computeTiming(input: TimingInput): TimingResult {
     }
   }
   // 末尾の停止は原稿時間に含めない（終了後の余白時間で扱う）
+
+  // ---- 2b. 表示グループ ----
+  const maxChars = Math.max(1, Math.min(3, Math.floor(input.grouping?.maxChars ?? 1)));
+  const edits = input.groupEdits ?? {};
+  const displayedIdx = chars.filter((c) => c.displayed).map((c) => c.i);
+  let groupList: number[][];
+  if (maxChars === 1) {
+    groupList = displayedIdx.map((i) => [i]);
+  } else {
+    const runs: number[][] = [];
+    let run: number[] = [];
+    for (const i of displayedIdx) {
+      run.push(i);
+      if (chars[i].hardAfter) {
+        runs.push(run);
+        run = [];
+      }
+    }
+    if (run.length) runs.push(run);
+    groupList = groupRuns(runs, infos, edits, input.grouping!);
+    // グループ間の余白時間（停止時間として扱い、目標時間に含める）
+    const gg = Math.max(0, input.grouping!.gapMs || 0);
+    if (gg > 0) {
+      for (let g = 0; g < groupList.length - 1; g++) {
+        const last = chars[groupList[g][groupList[g].length - 1]];
+        if (last.pauseAfter < gg) {
+          pauseTotal += gg - last.pauseAfter;
+          last.pauseAfter = gg;
+        }
+      }
+    }
+  }
+  groupList.forEach((g, gi) => g.forEach((i) => (chars[i].group = gi)));
 
   // ---- 3. 1モーラあたりの時間 ----
   let fixedTotal = 0;
@@ -230,6 +298,7 @@ export function computeTiming(input: TimingInput): TimingResult {
   // ---- 4. 各文字の表示時間とタイムライン ----
   const segments: Segment[] = [];
   const order: number[] = [];
+  const groups: GroupInfo[] = [];
   let t = 0;
   let kana = 0;
   let moraTotal = 0;
@@ -243,16 +312,37 @@ export function computeTiming(input: TimingInput): TimingResult {
       moraTotal += c.morae;
     }
     if (c.auto) c.duration = c.displayed ? c.weight * msPerMora : 0;
-    if (!c.displayed) continue;
-    c.start = t;
-    segments.push({ start: t, end: t + c.duration, char: c.i });
-    order.push(c.i);
-    t += c.duration;
-    if (c.pauseAfter > 0) {
-      segments.push({ start: t, end: t + c.pauseAfter, char: -1 });
-      t += c.pauseAfter;
-    }
   }
+  // グループは、含まれる文字の表示時間（とグループ内の文字間の余白）の合計だけ表示する。
+  // 文字単位のタイムラインをそのまま使うので、表示モードを変えても全体の時間は変わらない。
+  groupList.forEach((g, gi) => {
+    const gStart = t;
+    let manual = false;
+    g.forEach((i, n) => {
+      const c = chars[i];
+      c.start = t;
+      t += c.duration;
+      if (n < g.length - 1) t += c.pauseAfter; // グループ内では画面を消さない
+      if (overrides[i]?.durationMs !== undefined || edits[i] !== undefined) manual = true;
+    });
+    const last = chars[g[g.length - 1]];
+    const text = g.map((i) => infos[i].ch).join('');
+    segments.push(maxChars === 1 ? { start: gStart, end: t, char: g[0] } : { start: gStart, end: t, char: g[0], text });
+    order.push(g[0]);
+    groups.push({
+      chars: g,
+      text,
+      start: gStart,
+      duration: t - gStart,
+      pauseAfter: gi < groupList.length - 1 ? last.pauseAfter : 0,
+      breakAfter: gi === groupList.length - 1 ? 'end' : last.hardAfter ? 'hard' : edits[last.i] === 'break' ? 'manual' : 'auto',
+      manual,
+    });
+    if (gi < groupList.length - 1 && last.pauseAfter > 0) {
+      segments.push({ start: t, end: t + last.pauseAfter, char: -1 });
+      t += last.pauseAfter;
+    }
+  });
   // 表示されない文字の開始時刻は直前の表示文字の終了時刻とする
   let cursor = 0;
   for (const c of chars) {
@@ -274,6 +364,8 @@ export function computeTiming(input: TimingInput): TimingResult {
     moraTotal,
     warnings,
     order,
+    groups,
+    maxChars,
   };
 }
 

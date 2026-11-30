@@ -17,6 +17,10 @@ export const DEFAULT_TIMING: TimingSettings = {
   playbackRate: 1,
   backChars: 5,
   countdownOnResume: true,
+  autoGroup: true,
+  attachParticles: true,
+  preferCompounds: true,
+  groupGapMs: 0,
 };
 
 export const DEFAULT_DISPLAY: DisplaySettings = {
@@ -34,6 +38,8 @@ export const DEFAULT_DISPLAY: DisplaySettings = {
   showProgress: true,
   autoHideControls: true,
   showControls: true,
+  maxChars: 1,
+  letterSpacing: 0,
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -56,6 +62,7 @@ export function newScript(partial: Partial<ScriptDoc> = {}): ScriptDoc {
     mode: 'target',
     baseMsPerMora: 150,
     overrides: {},
+    groupEdits: {},
     createdAt: now,
     updatedAt: now,
     ...partial,

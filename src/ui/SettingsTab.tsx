@@ -3,6 +3,7 @@ import type { DisplaySettings, FontKey, ScriptDoc, TimePosition, TimingSettings 
 import type { TimingResult } from '../core/timing';
 import { Button, Field, NumberInput, Section, Select, Slider, Toggle } from './common';
 import { PreviewStage } from './PreviewStage';
+import { boxMetrics } from './stageStyle';
 
 export function SettingsTab({
   timing,
@@ -50,6 +51,7 @@ export function SettingsTab({
     </Field>
   );
 
+  const fitted = boxMetrics(display, typeof window !== 'undefined' ? window.innerWidth : undefined);
   return (
     <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <div className="order-first lg:order-last">
@@ -134,6 +136,45 @@ export function SettingsTab({
           </div>
           <Toggle checked={timing.countdownOnResume} onChange={(v) => onTiming({ countdownOnResume: v })} label="一時停止からの再開時にもカウントダウンする" />
           <p className="mt-1 text-xs text-neutral-500">カウントダウンと終了後の余白は目標時間に含みません。</p>
+        </Section>
+
+        <Section title="表示単位（同時に表示する文字数）">
+          <div className="flex overflow-hidden rounded-md border border-neutral-300 text-sm dark:border-neutral-600" role="group" aria-label="最大同時表示文字数">
+            {([1, 2, 3] as const).map((n) => (
+              <button
+                key={n}
+                className={`flex-1 px-2 py-2 ${display.maxChars === n ? 'bg-indigo-600 text-white' : 'bg-white dark:bg-neutral-800'}`}
+                onClick={() => onDisplay({ maxChars: n })}
+                aria-pressed={display.maxChars === n}
+                data-testid={`maxchars-${n}`}
+              >
+                {n === 1 ? '1文字表示' : `最大${n}文字表示`}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1 text-xs text-neutral-500">
+            {display.maxChars === 1
+              ? '従来どおり、一文字ずつ同じ位置に表示します。'
+              : `単語・熟語・助詞などの自然なまとまりで、1〜${display.maxChars}文字ずつ同じ位置に表示します。区切りはタイミングタブで変更できます。表示モードを変えても目標時間・停止時間は変わりません。`}
+          </p>
+          <div className={display.maxChars === 1 ? 'opacity-50' : ''}>
+            <Toggle checked={timing.autoGroup} onChange={(v) => onTiming({ autoGroup: v })} label="自然な区切りによる自動分割（オフ：先頭から上限の文字数ずつ）" />
+            <Toggle checked={timing.attachParticles} onChange={(v) => onTiming({ attachParticles: v })} label="助詞・助動詞を直前の単語にまとめる" />
+            <Toggle checked={timing.preferCompounds} onChange={(v) => onTiming({ preferCompounds: v })} label="熟語・複合語を優先してまとめる" />
+            <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <Field label="グループ間の余白時間（ms）">
+                <NumberInput value={timing.groupGapMs} min={0} max={2000} step={10} onChange={(v) => onTiming({ groupGapMs: v ?? 0 })} ariaLabel="グループ間の余白時間" />
+              </Field>
+              <Field label={`文字間隔（${display.letterSpacing.toFixed(2)}em）`}>
+                <Slider value={display.letterSpacing} min={-0.1} max={0.5} step={0.05} onChange={(v) => onDisplay({ letterSpacing: Math.round(v * 100) / 100 })} ariaLabel="文字間隔" />
+              </Field>
+            </div>
+          </div>
+          {fitted.fitted && (
+            <p className="mt-2 text-xs text-amber-700 dark:text-amber-300" data-testid="font-fitted">
+              この画面の幅では {display.maxChars} 文字分が入りきらないため、文字サイズを {fitted.font}px に縮小して表示します（表示中の文字数では変わりません）。
+            </p>
+          )}
         </Section>
 
         <Section title="文字の表示">

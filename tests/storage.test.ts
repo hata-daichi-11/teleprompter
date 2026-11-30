@@ -59,3 +59,22 @@ describe('原稿編集時の個別設定の移動', () => {
     expect(remapOverrides('あいう', 'あXう', { 1: { durationMs: 1 }, 2: { breath: true } })).toEqual({ 2: { breath: true } });
   });
 });
+
+describe('以前のバージョンのデータとの互換性', () => {
+  it('表示グループの設定がない古い設定・原稿も読み込める', async () => {
+    const { normalizeScript, normalizeSettings } = await import('../src/storage/repository');
+    const st = normalizeSettings({ display: { fontSize: 99 } } as never);
+    expect(st.display.fontSize).toBe(99);
+    expect(st.display.maxChars).toBe(1);
+    expect(st.timing.autoGroup).toBe(true);
+    expect(st.timing.attachParticles).toBe(true);
+    const old = normalizeScript({ id: 'x', title: '旧', text: 'あいう', overrides: { 1: { durationMs: 300 } } } as never);
+    expect(old.groupEdits).toEqual({});
+    expect(old.overrides[1]).toEqual({ durationMs: 300 });
+    const bad = normalizeScript({ text: 'a', groupEdits: { 0: 'join', 1: 'xx', '-1': 'break' } } as never);
+    expect(bad.groupEdits).toEqual({ 0: 'join' });
+  });
+  it('原稿を編集しても表示グループの手動の区切りが保たれる', () => {
+    expect(remapOverrides('天然物の合成', 'まず天然物の合成', { 0: 'break' as const })).toEqual({ 2: 'break' });
+  });
+});
