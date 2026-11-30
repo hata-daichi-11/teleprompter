@@ -191,6 +191,8 @@ async function main() {
 
     const ext = requests.filter((u) => !/^(file|data|blob):/.test(u));
     check('外部への通信が一切ない', ext.length === 0, ext.slice(0, 5).join(' '));
+    const robots = await page.evaluate(() => document.querySelector('meta[name=robots]')?.getAttribute('content') ?? '');
+    check('検索エンジンに登録させない（robots: noindex, nofollow）', robots.includes('noindex') && robots.includes('nofollow'), robots);
     check('PC: エラーなし', errors.length === 0, errors.join(' / '));
     await ctx.close();
   }

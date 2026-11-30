@@ -254,6 +254,8 @@ async function main() {
       check('数文字前に戻れる', after < before, `${before} → ${after}`);
       await page.screenshot({ path: path.join(shotDir, 'pc-player.png') });
 
+      const robots = await page.evaluate(() => document.querySelector('meta[name=robots]')?.getAttribute('content') ?? '');
+      check('検索エンジンに登録させない（robots: noindex, nofollow）', robots.includes('noindex') && robots.includes('nofollow'), robots);
       check('PC: ページエラーなし', errors.length === 0, errors.join(' / '));
       await ctx.close();
     }

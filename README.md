@@ -9,14 +9,16 @@
 
 原稿と設定はブラウザ内（IndexedDB）にだけ保存し、外部のサーバーには送信しません。
 
-**▶ アプリを開く：https://hata-daichi-11.github.io/teleprompter/**（スマートフォン・PC。ホーム画面に追加するとオフラインでも使えます）
-**⬇ 単体HTML版をダウンロード：https://hata-daichi-11.github.io/teleprompter/teleprompter.html**（PC向け。ダブルクリックで起動）
+公開ページの URL は、このリポジトリの **Settings → Pages** に表示されます（`https://<GitHub ユーザー名>.github.io/teleprompter/`）。
+単体HTML版は、公開ページの画面下部のリンク（`…/teleprompter/teleprompter.html`）からダウンロードできます。
+
+個人利用を目的としているため、ページには `noindex, nofollow` を指定し、検索エンジンに登録されないようにしています。
 
 ## 2 つの使い方
 
 | | 単体 HTML 版 | Web 公開版 |
 |---|---|---|
-| 入手先 | [teleprompter.html](https://hata-daichi-11.github.io/teleprompter/teleprompter.html)（約 23MB） | https://hata-daichi-11.github.io/teleprompter/ |
+| 入手先 | 公開ページの `teleprompter.html`（約 23MB） | 公開ページ（GitHub Pages） |
 | 起動 | ダウンロードしてダブルクリック（`file://`） | URL を開く |
 | インストール・サーバー | 不要 | 不要（公開後） |
 | オフライン | 常に可（辞書を内蔵） | 初回表示後は可（Service Worker） |
@@ -25,7 +27,7 @@
 
 ### 単体 HTML 版（teleprompter.html）
 
-1. [teleprompter.html](https://hata-daichi-11.github.io/teleprompter/teleprompter.html) をダウンロードする（Web 公開版の画面下部のリンクからもダウンロードできます）。
+1. Web 公開版の画面下部のリンクから `teleprompter.html` をダウンロードする。
 2. ダブルクリックして、Chrome・Edge・Safari・Firefox のいずれかで開く。
 
 npm・ターミナル・ローカルサーバーは不要で、インターネットに接続しなくても読み仮名解析を含めすべて動作します。
@@ -70,8 +72,8 @@ PWA の Service Worker と Wake Lock API は HTTPS（または localhost）で�
 
 `.github/workflows/pages.yml` が、`main` への push ごとにテストとビルドを実行し、GitHub Pages に公開します（pull request ではテストとビルドのみ）。
 
-- https://hata-daichi-11.github.io/teleprompter/ ：Web 公開版（PWA）
-- https://hata-daichi-11.github.io/teleprompter/teleprompter.html ：単体 HTML 版
+- `https://<GitHub ユーザー名>.github.io/teleprompter/`：Web 公開版（PWA）
+- `https://<GitHub ユーザー名>.github.io/teleprompter/teleprompter.html`：単体 HTML 版
 
 リポジトリの **Settings → Pages → Build and deployment → Source** が **GitHub Actions** になっている必要があります（初回のみ設定）。
 
