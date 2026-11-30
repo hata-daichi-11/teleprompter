@@ -1,0 +1,435 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { detectDictSource } from './analysis/dictSource';
+import { ReadingService, type DictStatus } from './analysis/readingService';
+import { analyzeText, simpleDictionary } from './core/analyze';
+import { IS_FILE_PROTOCOL, SINGLE_FILE } from './buildInfo';
+import { DEFAULT_SETTINGS, SAMPLE_TEXT, newScript } from './core/defaults';
+import { cleanOverride, remapOverrides } from './core/overrides';
+import { computeTiming } from './core/timing';
+import type { CharInfo, CharOverride, DisplaySettings, ScriptDoc, Settings, TimingSettings } from './core/types';
+import { openBestKV } from './storage/kv';
+import { buildExport, downloadFile, parseImportJson, scriptFromText } from './storage/importExport';
+import { Repository, type ScriptMeta } from './storage/repository';
+import { ManuscriptTab } from './ui/ManuscriptTab';
+import { PlayerScreen } from './ui/PlayerScreen';
+import { ScriptBar } from './ui/ScriptBar';
+import { SettingsTab } from './ui/SettingsTab';
+import { StatsBar } from './ui/StatsBar';
+import { TimingTab } from './ui/TimingTab';
+import { useDebouncedEffect } from './ui/hooks';
+
+type Tab = 'text' | 'timing' | 'settings';
+type Patch = { [K in keyof CharOverride]?: CharOverride[K] | undefined };
+
+let serviceSingleton: ReadingService | null = null;
+function getService(): ReadingService {
+  if (!serviceSingleton) serviceSingleton = new ReadingService(detectDictSource(new URL('dict/', document.baseURI).href));
+  return serviceSingleton;
+}
+
+export default function App() {
+  const service = getService();
+  const repoRef = useRef<Repository | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [storageKind, setStorageKind] = useState<string>('');
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [doc, setDoc] = useState<ScriptDoc | null>(null);
+  const [metas, setMetas] = useState<ScriptMeta[]>([]);
+  const [screen, setScreen] = useState<'edit' | 'play'>('edit');
+  const [tab, setTab] = useState<Tab>('text');
+  const [playFrom, setPlayFrom] = useState<number | null>(null);
+  const [analysis, setAnalysis] = useState<{ text: string; infos: CharInfo[]; dict: string }>({ text: '', infos: [], dict: 'none' });
+  const [dictStatus, setDictStatus] = useState<DictStatus>(service.status);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // ---- 初期読み込み ----
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const { kv, kind } = await openBestKV();
+      const repo = new Repository(kv);
+      repoRef.current = repo;
+      const s = await repo.getSettings();
+      let list = await repo.listScripts();
+      let current: ScriptDoc | undefined;
+      const last = await repo.getLastScriptId();
+      if (last) current = await repo.getScript(last);
+      if (!current && list.length) current = await repo.getScript(list[0].id);
+      if (!current) {
+        current = newScript({ title: 'サンプル原稿（自己PR）', text: SAMPLE_TEXT, targetMs: 30_000 });
+        await repo.saveScript(current);
+        list = await repo.listScripts();
+      }
+      if (cancelled) return;
+      setStorageKind(kind);
+      setSettings(s);
+      setMetas(list);
+      setDoc(current);
+      setAnalysis({ text: current.text, infos: analyzeText(current.text, simpleDictionary), dict: 'simple' });
+      setLoaded(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => service.subscribe((s) => setDictStatus(s)), [service]);
+
+  // ---- 読み仮名の解析（入力が落ち着いてから Worker で実行） ----
+  const latestText = useRef('');
+  latestText.current = doc?.text ?? '';
+  useDebouncedEffect(
+    () => {
+      if (!doc) return;
+      const text = doc.text;
+      void service.analyze(text).then((r) => {
+        if (latestText.current === text) setAnalysis({ text, infos: r.chars, dict: r.dict });
+      });
+    },
+    [doc?.text, dictStatus, loaded],
+    200,
+  );
+
+  const infos = analysis.infos;
+  const result = useMemo(
+    () =>
+      computeTiming({
+        infos,
+        overrides: doc?.overrides ?? {},
+        settings: settings.timing,
+        mode: doc?.mode ?? 'target',
+        targetMs: doc?.targetMs ?? 60000,
+        baseMsPerMora: doc?.baseMsPerMora ?? 150,
+      }),
+    [infos, doc?.overrides, doc?.mode, doc?.targetMs, doc?.baseMsPerMora, settings.timing],
+  );
+
+  // ---- 自動保存 ----
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const dirty = useRef(false);
+  const flush = useCallback(async () => {
+    const d = docRef.current;
+    const repo = repoRef.current;
+    if (!d || !repo || !dirty.current) return;
+    dirty.current = false;
+    await repo.saveScript(d);
+    await repo.setLastScriptId(d.id);
+    setMetas(await repo.listScripts());
+  }, []);
+  useDebouncedEffect(() => void flush(), [doc], 400);
+  useDebouncedEffect(
+    () => {
+      if (loaded) void repoRef.current?.saveSettings(settings);
+    },
+    [settings],
+    300,
+  );
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') void flush();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onHide);
+    };
+  }, [flush]);
+
+  const showToast = (m: string) => {
+    setToast(m);
+    window.setTimeout(() => setToast((t) => (t === m ? null : t)), 3500);
+  };
+
+  const updateDoc = useCallback((fn: (d: ScriptDoc) => ScriptDoc) => {
+    setDoc((d) => {
+      if (!d) return d;
+      dirty.current = true;
+      return { ...fn(d), updatedAt: Date.now() };
+    });
+  }, []);
+
+  const onText = (t: string) => updateDoc((d) => ({ ...d, text: t, overrides: remapOverrides(d.text, t, d.overrides) }));
+
+  const applyOverrides = useCallback(
+    (indices: number[], patch: Patch) =>
+      updateDoc((d) => {
+        const ov = { ...d.overrides };
+        for (const i of indices) {
+          const merged = cleanOverride({ ...(ov[i] ?? {}), ...patch } as CharOverride);
+          if (merged) ov[i] = merged;
+          else delete ov[i];
+        }
+        return { ...d, overrides: ov };
+      }),
+    [updateDoc],
+  );
+
+  const resetOverrides = useCallback(
+    (indices: number[]) =>
+      updateDoc((d) => {
+        const ov = { ...d.overrides };
+        for (const i of indices) delete ov[i];
+        return { ...d, overrides: ov };
+      }),
+    [updateDoc],
+  );
+
+  const toggleBreath = (i: number): boolean => {
+    const on = !doc?.overrides[i]?.breath;
+    applyOverrides([i], { breath: on || undefined, breathMs: undefined });
+    return on;
+  };
+
+  const onModeChange = (m: ScriptDoc['mode']) => {
+    if (!doc || m === doc.mode) return;
+    if (m === 'speed') updateDoc((d) => ({ ...d, mode: m, baseMsPerMora: Math.max(10, Math.round(result.msPerMora)) }));
+    else updateDoc((d) => ({ ...d, mode: m, targetMs: Math.max(1000, Math.round(result.totalMs / 1000) * 1000) }));
+  };
+
+  const setTiming = (p: Partial<TimingSettings>) => setSettings((s) => ({ ...s, timing: { ...s.timing, ...p } }));
+  const setDisplay = useCallback((p: Partial<DisplaySettings>) => setSettings((s) => ({ ...s, display: { ...s.display, ...p } })), []);
+
+  const startPlay = async (from: number | null) => {
+    if (!doc) return;
+    if (analysis.text !== doc.text) {
+      const r = await service.analyze(doc.text);
+      setAnalysis({ text: doc.text, infos: r.chars, dict: r.dict });
+    }
+    setPlayFrom(from);
+    setScreen('play');
+  };
+
+  // ---- 原稿の管理 ----
+  const selectScript = async (id: string) => {
+    await flush();
+    const d = await repoRef.current!.getScript(id);
+    if (d) {
+      setDoc(d);
+      setAnalysis({ text: d.text, infos: analyzeText(d.text, simpleDictionary), dict: 'simple' });
+      await repoRef.current!.setLastScriptId(id);
+    }
+  };
+  const createScript = async (partial: Partial<ScriptDoc> = {}) => {
+    await flush();
+    const d = newScript(partial);
+    await repoRef.current!.saveScript(d);
+    await repoRef.current!.setLastScriptId(d.id);
+    setMetas(await repoRef.current!.listScripts());
+    setDoc(d);
+    setAnalysis({ text: d.text, infos: analyzeText(d.text, simpleDictionary), dict: 'simple' });
+    setTab('text');
+    return d;
+  };
+  const duplicateScript = async () => {
+    if (!doc) return;
+    await flush();
+    const c = await repoRef.current!.duplicateScript(doc.id);
+    if (c) {
+      setMetas(await repoRef.current!.listScripts());
+      await selectScript(c.id);
+      showToast('原稿を複製しました');
+    }
+  };
+  const deleteScript = async () => {
+    if (!doc || !confirm(`「${doc.title}」を削除しますか？この操作は取り消せません。`)) return;
+    dirty.current = false;
+    await repoRef.current!.deleteScript(doc.id);
+    const list = await repoRef.current!.listScripts();
+    setMetas(list);
+    if (list.length) await selectScript(list[0].id);
+    else await createScript();
+    showToast('原稿を削除しました');
+  };
+  const importFile = async (f: File) => {
+    const text = await f.text();
+    try {
+      if (/\.json$/i.test(f.name) || f.type === 'application/json') {
+        const ids = new Set(metas.map((m) => m.id));
+        const parsed = parseImportJson(text, ids);
+        for (const s of parsed.scripts) await repoRef.current!.saveScript(s);
+        if (parsed.settings && confirm('ファイルに表示・時間設定が含まれています。現在の設定を置き換えますか？')) {
+          setSettings(parsed.settings);
+        }
+        setMetas(await repoRef.current!.listScripts());
+        if (parsed.scripts[0]) await selectScript(parsed.scripts[0].id);
+        showToast(`${parsed.scripts.length} 件の原稿を読み込みました`);
+      } else {
+        await flush();
+        const d = scriptFromText(f.name, text);
+        await repoRef.current!.saveScript(d);
+        setMetas(await repoRef.current!.listScripts());
+        await selectScript(d.id);
+        showToast('テキストを新しい原稿として読み込みました');
+      }
+    } catch (e) {
+      alert(`読み込みに失敗しました: ${(e as Error).message}`);
+    }
+  };
+  const exportCurrent = async () => {
+    if (!doc) return;
+    await flush();
+    downloadFile(`${safeName(doc.title)}.json`, JSON.stringify(buildExport([doc], settings), null, 2));
+  };
+  const exportAll = async () => {
+    await flush();
+    const repo = repoRef.current!;
+    const list = await repo.listScripts();
+    const docs = (await Promise.all(list.map((m) => repo.getScript(m.id)))).filter((d): d is ScriptDoc => !!d);
+    downloadFile(`ichimoji-prompter-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(buildExport(docs, settings), null, 2));
+  };
+
+  if (!loaded || !doc) {
+    return <div className="flex min-h-screen items-center justify-center text-neutral-500">読み込み中…</div>;
+  }
+
+  if (screen === 'play') {
+    return (
+      <PlayerScreen
+        infos={infos}
+        timing={result}
+        display={settings.display}
+        timingSettings={settings.timing}
+        targetMs={doc.targetMs}
+        mode={doc.mode}
+        startChar={playFrom}
+        onExit={() => setScreen('edit')}
+        onDisplayChange={setDisplay}
+        onRateChange={(r) => setTiming({ playbackRate: r })}
+      />
+    );
+  }
+
+  const sample = infos.find((c) => c.kind === 'speech')?.ch ?? 'あ';
+  const tabBtn = (t: Tab, label: string) => (
+    <button
+      key={t}
+      role="tab"
+      aria-selected={tab === t}
+      onClick={() => setTab(t)}
+      className={`flex-1 rounded-md px-3 py-2 text-sm font-semibold sm:flex-none ${tab === t ? 'bg-indigo-600 text-white' : 'text-neutral-700 hover:bg-neutral-200 dark:text-neutral-200 dark:hover:bg-neutral-800'}`}
+      data-testid={`tab-${t}`}
+    >
+      {label}
+    </button>
+  );
+
+  return (
+    <div className="min-h-screen bg-neutral-100 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+      <header
+        className="sticky top-0 z-20 border-b border-neutral-200 bg-white/95 px-3 py-2 backdrop-blur dark:border-neutral-800 dark:bg-neutral-900/95"
+        style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 8px)', paddingLeft: 'calc(env(safe-area-inset-left, 0px) + 12px)', paddingRight: 'calc(env(safe-area-inset-right, 0px) + 12px)' }}
+      >
+        <div className="mx-auto flex max-w-6xl flex-col gap-2">
+          <div className="flex items-center gap-2">
+            <h1 className="text-sm font-bold tracking-wide">一文字プロンプター</h1>
+            <span className="text-[11px] text-neutral-500">原稿編集モード</span>
+          </div>
+          <ScriptBar
+            doc={doc}
+            metas={metas}
+            onSelect={(id) => void selectScript(id)}
+            onTitle={(t) => updateDoc((d) => ({ ...d, title: t }))}
+            onNew={() => void createScript()}
+            onDuplicate={() => void duplicateScript()}
+            onDelete={() => void deleteScript()}
+            onImportFile={(f) => void importFile(f)}
+            onExportCurrent={() => void exportCurrent()}
+            onExportAll={() => void exportAll()}
+            onPlay={() => void startPlay(null)}
+            canPlay={result.displayedCount > 0}
+          />
+        </div>
+      </header>
+
+      <main
+        className="mx-auto flex max-w-6xl flex-col gap-3 px-3 py-3 pb-28"
+        style={{ paddingLeft: 'calc(env(safe-area-inset-left, 0px) + 12px)', paddingRight: 'calc(env(safe-area-inset-right, 0px) + 12px)' }}
+      >
+        {storageKind === 'memory' && (
+          <div className="rounded-md bg-red-100 px-3 py-2 text-sm text-red-900 dark:bg-red-900/50 dark:text-red-100" role="alert" data-testid="storage-warning">
+            ⚠ このブラウザ（またはこの開き方）では原稿を保存できません。ページを閉じると内容が消えるため、「原稿 ▾ → この原稿を JSON で書き出し」で保存してください。次回は「読み込み」から復元できます。
+          </div>
+        )}
+        <StatsBar
+          doc={doc}
+          result={result}
+          timing={settings.timing}
+          dictStatus={dictStatus}
+          analyzing={analysis.text !== doc.text}
+          engine={dictStatus === 'ready' ? service.engine : undefined}
+          onTarget={(ms) => updateDoc((d) => ({ ...d, targetMs: ms }))}
+          onModeChange={onModeChange}
+        />
+        <div className="flex gap-1 rounded-lg bg-neutral-200/70 p-1 dark:bg-neutral-900" role="tablist">
+          {tabBtn('text', '原稿')}
+          {tabBtn('timing', 'タイミング')}
+          {tabBtn('settings', '設定')}
+        </div>
+        {tab === 'text' && (
+          <ManuscriptTab
+            text={doc.text}
+            infos={infos}
+            overrides={doc.overrides}
+            onText={onText}
+            onToggleBreath={toggleBreath}
+            onPlayFrom={(i) => void startPlay(i)}
+          />
+        )}
+        {tab === 'timing' && (
+          <TimingTab
+            infos={infos}
+            result={result}
+            overrides={doc.overrides}
+            timing={settings.timing}
+            onApply={applyOverrides}
+            onReset={resetOverrides}
+            onResetAll={() => updateDoc((d) => ({ ...d, overrides: {} }))}
+            onPlayFrom={(i) => void startPlay(i)}
+          />
+        )}
+        {tab === 'settings' && (
+          <SettingsTab
+            timing={settings.timing}
+            display={settings.display}
+            doc={doc}
+            result={result}
+            sample={sample}
+            onTiming={setTiming}
+            onDisplay={setDisplay}
+            onDoc={(p) => updateDoc((d) => ({ ...d, ...p }))}
+            onModeChange={onModeChange}
+          />
+        )}
+        <footer className="flex flex-col gap-1 pt-4 text-center text-[11px] text-neutral-500" data-testid="footer">
+          <span>
+            原稿と設定はこの端末のブラウザ内（{storageKind === 'indexeddb' ? 'IndexedDB' : storageKind === 'localstorage' ? 'LocalStorage' : '一時メモリ'}）にのみ保存され、外部へ送信されません。
+          </span>
+          {SINGLE_FILE ? (
+            <span>
+              単体HTML版{IS_FILE_PROTOCOL ? '（ファイルから起動）' : ''}：辞書を内蔵しているため、インターネット接続なしで動作します。
+              {IS_FILE_PROTOCOL && ' 保存先はブラウザごと・ファイルの置き場所ごとに異なる場合があるため、大切な原稿は「原稿 ▾ → JSON で書き出し」でバックアップしてください。'}
+            </span>
+          ) : (
+            import.meta.env.PROD && (
+              <a className="text-indigo-600 underline dark:text-indigo-300" href="./teleprompter.html" download="teleprompter.html">
+                オフライン用の単体HTML版（teleprompter.html）をダウンロード
+              </a>
+            )
+          )}
+        </footer>
+      </main>
+
+      {toast && (
+        <div className="fixed bottom-[calc(env(safe-area-inset-bottom,0px)+16px)] left-1/2 z-50 -translate-x-1/2 rounded-md bg-neutral-900 px-4 py-2 text-sm text-white shadow-lg" role="status">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function safeName(s: string): string {
+  return (s || 'script').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
+}

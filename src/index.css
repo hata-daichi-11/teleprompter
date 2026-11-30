@@ -1,0 +1,29 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html {
+  -webkit-text-size-adjust: 100%;
+  font-family: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+/* 再生中：スクロール・引っ張って更新・ダブルタップズームを防ぐ */
+html.scroll-locked,
+html.scroll-locked body {
+  overflow: hidden;
+  overscroll-behavior: none;
+  height: 100%;
+  touch-action: none;
+}
+.player-stage,
+.player-stage * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+details > summary::-webkit-details-marker {
+  display: none;
+}

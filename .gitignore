@@ -1,0 +1,8 @@
+node_modules
+dist
+public/dict
+*.tsbuildinfo
+test-results
+e2e/screenshots
+dist-single
+teleprompter.html

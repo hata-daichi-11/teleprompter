@@ -1,0 +1,452 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatTime } from '../core/format';
+import { PlaybackEngine, type PlayState } from '../core/playback';
+import type { TimingResult } from '../core/timing';
+import type { CharInfo, DisplaySettings, TimeMode, TimingSettings } from '../core/types';
+import { fullscreenSupported, toggleFullscreen, useScrollLock, useWakeLock } from './hooks';
+import { acquireKeepAwake, type KeepAwakeMethod } from './keepAwake';
+import { IconBack, IconEdit, IconFullscreen, IconMove, IconPause, IconPlay, IconRestart, IconStop } from './icons';
+import { TIME_BOTTOM_OFFSET, charBoxStyle, positionBounds, timeBoxStyle } from './stageStyle';
+
+/** これ以上フレームが空いたら正確な再生が保証できないとみなして一時停止 */
+const HICCUP_MS = 500;
+const CONTROLS_HIDE_MS = 2500;
+const RATES = [0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.4, 1.5, 1.75, 2];
+
+export interface PlayerProps {
+  infos: CharInfo[];
+  timing: TimingResult;
+  display: DisplaySettings;
+  timingSettings: TimingSettings;
+  targetMs: number;
+  mode: TimeMode;
+  /** この文字から再生（null で先頭から） */
+  startChar: number | null;
+  autoStart?: boolean;
+  onExit: () => void;
+  onDisplayChange: (patch: Partial<DisplaySettings>) => void;
+  onRateChange: (rate: number) => void;
+}
+
+export function PlayerScreen(props: PlayerProps) {
+  const { infos, timing, display, timingSettings: ts } = props;
+  const charRef = useRef<HTMLDivElement>(null);
+  const timeRef = useRef<HTMLDivElement>(null);
+  const remainRef = useRef<HTMLDivElement>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+
+  const engineRef = useRef<PlaybackEngine | null>(null);
+  if (!engineRef.current) {
+    engineRef.current = new PlaybackEngine(timing.segments, timing.totalMs, {
+      countdownMs: ts.countdownSec * 1000,
+      endPaddingMs: ts.endPaddingSec * 1000,
+      rate: ts.playbackRate,
+    });
+  }
+  const engine = engineRef.current;
+
+  const [state, setState] = useState<PlayState>('idle');
+  const [rate, setRate] = useState(ts.playbackRate);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [adjusting, setAdjusting] = useState(false);
+  const [awake, setAwake] = useState(true);
+  const awakeTimer = useRef<number | undefined>(undefined);
+
+  // 最新の値をループから参照するための ref
+  const live = useRef({ infos, timing, targetMs: props.targetMs, mode: props.mode, adjusting, display });
+  live.current = { infos, timing, targetMs: props.targetMs, mode: props.mode, adjusting, display };
+
+  useEffect(() => {
+    engine.setTimeline(timing.segments, timing.totalMs);
+    engine.opts.countdownMs = ts.countdownSec * 1000;
+    engine.opts.endPaddingMs = ts.endPaddingSec * 1000;
+  }, [engine, timing, ts.countdownSec, ts.endPaddingSec]);
+
+  const starts = useMemo(() => new Map(timing.chars.map((c) => [c.i, c.start])), [timing]);
+
+  const startPos = useMemo(() => {
+    if (props.startChar == null) return 0;
+    const c = timing.chars.find((x) => x.i >= props.startChar! && x.displayed);
+    return c ? c.start : 0;
+  }, [props.startChar, timing]);
+
+  const isRunning = state === 'playing' || state === 'countdown';
+  const initialAwake = useWakeLock(true);
+  const [awakeRetry, setAwakeRetry] = useState<KeepAwakeMethod | null>(null);
+  const awakeMethod = awakeRetry ?? initialAwake;
+  // 再生ボタンなどのユーザー操作の中で取り直す（動画方式は操作が必要なブラウザがある）
+  const retryAwake = useCallback(() => {
+    void acquireKeepAwake().then(setAwakeRetry);
+  }, []);
+  useScrollLock(true);
+
+  const poke = useCallback(() => {
+    setAwake(true);
+    window.clearTimeout(awakeTimer.current);
+    awakeTimer.current = window.setTimeout(() => setAwake(false), CONTROLS_HIDE_MS);
+  }, []);
+  useEffect(() => () => window.clearTimeout(awakeTimer.current), []);
+
+  // ---- 描画ループ（絶対時刻で位置を計算） ----
+  useEffect(() => {
+    let raf = 0;
+    let last = performance.now();
+    let lastText = '\u0000';
+    let lastState: PlayState | null = null;
+    let lastTime = '';
+    let lastRemain = '';
+    let lastProgress = -1;
+    let lastCountdown = false;
+    const frame = (now: number) => {
+      const L = live.current;
+      if (engine.state === 'playing' && now - last > HICCUP_MS) {
+        engine.pause(last);
+        setNotice('処理の遅延を検出したため一時停止しました');
+      }
+      last = now;
+      const snap = engine.update(now);
+      let text = '';
+      const countdown = snap.state === 'countdown';
+      if (countdown) text = String(Math.max(1, Math.ceil(snap.countdownLeft / 1000)));
+      else if (snap.char >= 0) text = L.infos[snap.char]?.ch ?? '';
+      else if (L.adjusting) text = sampleChar(L.infos);
+      if (text !== lastText && charRef.current) {
+        charRef.current.textContent = text;
+        lastText = text;
+      }
+      if (countdown !== lastCountdown && charRef.current) {
+        charRef.current.style.opacity = countdown ? '0.55' : '1';
+        lastCountdown = countdown;
+      }
+      const r = snap.rate || 1;
+      const elapsed = snap.position / r;
+      const goal = L.mode === 'target' ? L.targetMs : snap.totalMs / r;
+      const remaining = (snap.totalMs - snap.position) / r;
+      const tText = `${formatTime(elapsed)} / ${formatTime(goal)}`;
+      const rText = `残り ${formatTime(Math.max(0, remaining) + 999)}`;
+      if (tText !== lastTime && timeRef.current) {
+        timeRef.current.textContent = tText;
+        lastTime = tText;
+      }
+      if (rText !== lastRemain && remainRef.current) {
+        remainRef.current.textContent = rText;
+        lastRemain = rText;
+      }
+      const prog = snap.totalMs > 0 ? Math.min(1, snap.position / snap.totalMs) : 0;
+      if (Math.abs(prog - lastProgress) > 0.0005 && progressRef.current) {
+        progressRef.current.style.width = `${(prog * 100).toFixed(2)}%`;
+        lastProgress = prog;
+      }
+      if (stageRef.current) stageRef.current.dataset.position = snap.position.toFixed(1);
+      if (snap.state !== lastState) {
+        lastState = snap.state;
+        setState(snap.state);
+      }
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(raf);
+  }, [engine]);
+
+  // ---- バックグラウンド化で自動一時停止 ----
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === 'hidden' && (engine.state === 'playing' || engine.state === 'countdown')) {
+        engine.pause(performance.now());
+        setNotice('画面が非表示になったため一時停止しました');
+      }
+    };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onHide);
+    };
+  }, [engine]);
+
+  // ---- 操作 ----
+  const play = useCallback(() => {
+    const now = performance.now();
+    setNotice(null);
+    if (engine.state === 'paused') engine.resume(now, ts.countdownOnResume);
+    else if (engine.state === 'idle' || engine.state === 'finished') engine.start(now, 0, true);
+    setAdjusting(false);
+    retryAwake();
+    poke();
+  }, [engine, ts.countdownOnResume, poke, retryAwake]);
+
+  const pause = useCallback(() => {
+    engine.pause(performance.now());
+    poke();
+  }, [engine, poke]);
+
+  const togglePlay = useCallback(() => {
+    if (engine.state === 'playing' || engine.state === 'countdown') pause();
+    else play();
+  }, [engine, pause, play]);
+
+  const stop = useCallback(() => {
+    engine.stop();
+    setNotice(null);
+    poke();
+  }, [engine, poke]);
+
+  const restart = useCallback(() => {
+    setNotice(null);
+    engine.start(performance.now(), 0, true);
+    setAdjusting(false);
+    retryAwake();
+    poke();
+  }, [engine, poke, retryAwake]);
+
+  const back = useCallback(() => {
+    const now = performance.now();
+    const pos = engine.positionAt(now);
+    const order = live.current.timing.order;
+    if (order.length === 0) return;
+    const ord = engine.ordinalAt(pos, order, starts);
+    const target = Math.max(0, ord - ts.backChars);
+    engine.seek(now, starts.get(order[target]) ?? 0);
+    poke();
+  }, [engine, starts, ts.backChars, poke]);
+
+  const changeRate = useCallback(
+    (dir: 1 | -1) => {
+      const idx = RATES.findIndex((r) => r >= rate - 1e-9);
+      const next = RATES[Math.min(RATES.length - 1, Math.max(0, (idx < 0 ? RATES.length - 1 : idx) + dir))];
+      engine.setRate(performance.now(), next);
+      setRate(next);
+      props.onRateChange(next);
+      poke();
+    },
+    [engine, rate, props, poke],
+  );
+
+  // 自動再生
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current || props.autoStart === false) return;
+    started.current = true;
+    engine.start(performance.now(), startPos, true);
+    poke();
+  }, [engine, startPos, props.autoStart, poke]);
+
+  // ---- キーボード ----
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (e.key === ' ' || e.key === 'k') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key === 'ArrowLeft' && !adjusting) {
+        e.preventDefault();
+        back();
+      } else if (e.key === 'r' || e.key === 'R') restart();
+      else if (e.key === 's' || e.key === 'S') stop();
+      else if (e.key === 'f' || e.key === 'F') void toggleFullscreen();
+      else if (e.key === '+' || e.key === '=') changeRate(1);
+      else if (e.key === '-') changeRate(-1);
+      else if (e.key === 'Escape') {
+        if (adjusting) setAdjusting(false);
+        else props.onExit();
+      } else if (adjusting && e.key.startsWith('Arrow')) {
+        e.preventDefault();
+        const d = e.shiftKey ? 2 : 0.5;
+        const dx = e.key === 'ArrowLeft' ? -d : e.key === 'ArrowRight' ? d : 0;
+        const dy = e.key === 'ArrowUp' ? -d : e.key === 'ArrowDown' ? d : 0;
+        const b = positionBounds(display, window.innerWidth, window.innerHeight);
+        props.onDisplayChange({
+          posX: round1(clamp(clamp(display.posX, b.minX, b.maxX) + dx, b.minX, b.maxX)),
+          posY: round1(clamp(clamp(display.posY, b.minY, b.maxY) + dy, b.minY, b.maxY)),
+        });
+      }
+      poke();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [togglePlay, back, restart, stop, changeRate, adjusting, props, display.posX, display.posY, poke]);
+
+  // ---- ドラッグで位置調整 ----
+  const drag = useRef<{ x: number; y: number; px: number; py: number; id: number } | null>(null);
+  const onPointerDown = (e: React.PointerEvent) => {
+    poke();
+    if (!adjusting) return;
+    drag.current = { x: e.clientX, y: e.clientY, px: display.posX, py: display.posY, id: e.pointerId };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+  const onPointerMove = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId || !stageRef.current) return;
+    const rect = stageRef.current.getBoundingClientRect();
+    const b = positionBounds(display, rect.width, rect.height);
+    // 開始位置が範囲外（別の画面向きで保存された値など）でも、見た目の位置から動かす
+    const px = clamp(d.px, b.minX, b.maxX);
+    const py = clamp(d.py, b.minY, b.maxY);
+    props.onDisplayChange({
+      posX: round1(clamp(px + ((e.clientX - d.x) / rect.width) * 100, b.minX, b.maxX)),
+      posY: round1(clamp(py + ((e.clientY - d.y) / rect.height) * 100, b.minY, b.maxY)),
+    });
+  };
+  const onPointerUp = (e: React.PointerEvent) => {
+    if (drag.current?.id === e.pointerId) drag.current = null;
+  };
+
+  const controlsVisible = adjusting || (isRunning ? (display.autoHideControls ? awake : display.showControls || awake) : display.showControls || awake);
+
+  const boxStyle = charBoxStyle(display);
+  const btn =
+    'inline-flex h-12 min-w-[48px] items-center justify-center gap-1 rounded-full bg-white/10 px-3 text-sm font-medium text-white backdrop-blur active:bg-white/25 hover:bg-white/20';
+
+  return (
+    <div
+      ref={stageRef}
+      className="player-stage fixed inset-0 select-none overflow-hidden"
+      style={{ background: display.background, touchAction: 'none', cursor: controlsVisible ? 'default' : 'none' }}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      data-testid="player"
+      data-state={state}
+      data-awake={awakeMethod ?? ''}
+    >
+      {adjusting && (
+        <>
+          <div className="pointer-events-none absolute inset-y-0 w-px bg-sky-400/60" style={{ left: `${display.posX}%` }} />
+          <div className="pointer-events-none absolute inset-x-0 h-px bg-sky-400/60" style={{ top: `${display.posY}%` }} />
+          <div
+            className="pointer-events-none absolute border-2 border-dashed border-sky-400/80"
+            style={{ ...boxStyle, display: 'block' }}
+          />
+        </>
+      )}
+      {/* 文字表示枠：位置・大きさは固定。中身だけを書き換える */}
+      <div ref={charRef} style={boxStyle} data-testid="char-box" aria-live="off" />
+
+      {display.showTime && (
+        <div
+          style={{ ...timeBoxStyle(display.timePosition, 1, display.timePosition.startsWith('bottom') ? TIME_BOTTOM_OFFSET : 0), opacity: display.timeOpacity, color: display.color, fontSize: display.timeFontSize }}
+          className="tabular-nums"
+          data-testid="time-box"
+        >
+          <div ref={timeRef} data-testid="time-text" className="font-semibold leading-tight" />
+          <div ref={remainRef} className="leading-tight opacity-80" style={{ fontSize: '0.85em' }} />
+          {display.showProgress && (
+            <div className="mt-1 h-1 overflow-hidden rounded-full" style={{ width: `${Math.max(120, display.timeFontSize * 11)}px`, background: hexAlpha(display.color, 0.25) }}>
+              <div ref={progressRef} className="h-full" style={{ width: '0%', background: display.color }} />
+            </div>
+          )}
+        </div>
+      )}
+
+      {notice && (
+        <div className="pointer-events-none absolute left-1/2 top-[calc(env(safe-area-inset-top,0px)+12px)] -translate-x-1/2 rounded-md bg-amber-500/90 px-3 py-1.5 text-sm font-medium text-black" role="status">
+          {notice}
+        </div>
+      )}
+
+      {adjusting && (
+        <div
+          className="pointer-events-none absolute left-1/2 w-max max-w-[90vw] -translate-x-1/2 rounded-md bg-sky-500/90 px-3 py-1.5 text-center text-sm text-white"
+          style={display.posY < 50 ? { top: '58%' } : { top: 'calc(env(safe-area-inset-top, 0px) + 56px)' }}
+        >
+          画面をドラッグして文字の位置を調整（X {display.posX.toFixed(1)}% / Y {display.posY.toFixed(1)}%）
+        </div>
+      )}
+
+      <div
+        className="absolute inset-x-0 bottom-0 flex flex-col items-center gap-2 px-3 pt-6"
+        style={{
+          paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 12px)',
+          opacity: controlsVisible ? 1 : 0,
+          pointerEvents: controlsVisible ? 'auto' : 'none',
+          background: controlsVisible ? 'linear-gradient(to top, rgba(0,0,0,0.55), rgba(0,0,0,0))' : 'transparent',
+        }}
+        onPointerDown={(e) => e.stopPropagation()}
+        data-testid="controls"
+        data-visible={controlsVisible ? '1' : '0'}
+      >
+        {awakeMethod === 'none' && (
+          <p className="max-w-[90vw] text-center text-xs text-amber-300" data-testid="awake-warning">
+            このブラウザではスリープ防止を利用できません。端末の自動ロック（画面の消灯）までの時間を長めに設定してください。
+          </p>
+        )}
+        <div className="flex flex-wrap items-center justify-center gap-2 max-[359px]:gap-1">
+          <button className={btn} onClick={restart} title="最初から再生 (R)" aria-label="最初から再生">
+            <IconRestart />
+          </button>
+          <button className={btn} onClick={back} title={`${ts.backChars}文字戻る (←)`} aria-label={`${ts.backChars}文字戻る`}>
+            <IconBack />
+            <span className="text-xs max-[359px]:hidden">{ts.backChars}字</span>
+          </button>
+          <button
+            className={`${btn} h-14 min-w-[64px] bg-white/90 text-black hover:bg-white active:bg-white/80`}
+            onClick={togglePlay}
+            title="再生 / 一時停止 (Space)"
+            aria-label={isRunning ? '一時停止' : state === 'paused' ? '再開' : '再生'}
+            data-testid="play-toggle"
+          >
+            {isRunning ? <IconPause /> : <IconPlay />}
+            <span className="text-sm max-[359px]:hidden">{isRunning ? '一時停止' : state === 'paused' ? '再開' : '再生'}</span>
+          </button>
+          <button className={btn} onClick={stop} title="停止 (S)" aria-label="停止">
+            <IconStop />
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2 max-[359px]:gap-1">
+          <div className="flex items-center gap-1 rounded-full bg-white/10 px-1 text-white">
+            <button className="h-10 w-9 rounded-full text-lg hover:bg-white/20 max-[359px]:w-8" onClick={() => changeRate(-1)} aria-label="遅く">
+              −
+            </button>
+            <span className="w-12 text-center text-sm tabular-nums max-[359px]:w-10" data-testid="rate">
+              {rate.toFixed(2)}x
+            </span>
+            <button className="h-10 w-9 rounded-full text-lg hover:bg-white/20 max-[359px]:w-8" onClick={() => changeRate(1)} aria-label="速く">
+              ＋
+            </button>
+          </div>
+          <button
+            className={`${btn} ${adjusting ? 'bg-sky-500/70' : ''}`}
+            onClick={() => {
+              if (!adjusting) pause();
+              setAdjusting((a) => !a);
+            }}
+            aria-pressed={adjusting}
+            data-testid="adjust-toggle"
+          >
+            <IconMove />
+            <span className={adjusting ? '' : 'hidden sm:inline'}>{adjusting ? '調整終了' : '位置'}</span>
+          </button>
+          {fullscreenSupported() && (
+            <button className={btn} onClick={() => void toggleFullscreen()} aria-label="全画面" title="全画面 (F)">
+              <IconFullscreen />
+            </button>
+          )}
+          <button className={btn} onClick={props.onExit} data-testid="exit-player" aria-label="編集に戻る" title="編集に戻る (Esc)">
+            <IconEdit />
+            <span className="hidden sm:inline">編集</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function sampleChar(infos: CharInfo[]): string {
+  return infos.find((c) => c.kind === 'speech')?.ch ?? 'あ';
+}
+
+function clamp(v: number, lo: number, hi: number) {
+  return Math.min(hi, Math.max(lo, v));
+}
+function round1(v: number) {
+  return Math.round(v * 10) / 10;
+}
+
+export function hexAlpha(hex: string, a: number): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return `rgba(255,255,255,${a})`;
+  const n = parseInt(m[1], 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
