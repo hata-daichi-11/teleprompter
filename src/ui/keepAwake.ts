@@ -46,7 +46,21 @@ export async function acquireKeepAwake(): Promise<KeepAwakeMethod> {
   const nav = navigator as WakeLockNav;
   if (nav.wakeLock && document.visibilityState === 'visible') {
     try {
-      const s = await nav.wakeLock.request('screen');
+      // iOS のホーム画面アプリなどで request() が解決しない場合があるため、3 秒で打ち切る
+      const req = nav.wakeLock.request('screen');
+      let timedOut = false;
+      const s = (await Promise.race([
+        req,
+        new Promise((_, rej) =>
+          setTimeout(() => {
+            timedOut = true;
+            // 遅れて取得できた場合は、使われないまま残らないよう解放する
+            req.then((late) => void late.release().catch(() => undefined)).catch(() => undefined);
+            rej(new Error('wakeLock timeout'));
+          }, 3000),
+        ),
+      ])) as Sentinel;
+      if (timedOut) throw new Error('wakeLock timeout');
       if (!wanted) {
         void s.release();
         return method;
@@ -63,7 +77,11 @@ export async function acquireKeepAwake(): Promise<KeepAwakeMethod> {
   }
   try {
     const v = ensureVideo();
-    await v.play();
+    // play() の Promise が解決しないブラウザがあるため、3 秒で打ち切る
+    await Promise.race([
+      v.play(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('video play timeout')), 3000)),
+    ]);
     if (!wanted) v.pause();
     return (method = 'video');
   } catch {

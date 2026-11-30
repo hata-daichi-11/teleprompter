@@ -8,14 +8,21 @@ export interface KV {
   keys(): Promise<string[]>;
 }
 
+/** 深いコピー（structuredClone は iOS 15.4 未満にないため JSON で代用） */
+export function deepClone<T>(v: T): T {
+  if (v === undefined) return v;
+  if (typeof structuredClone === 'function') return structuredClone(v);
+  return JSON.parse(JSON.stringify(v)) as T;
+}
+
 export function memoryKV(): KV {
   const m = new Map<string, unknown>();
   return {
     async get<T>(k: string) {
-      return structuredClone(m.get(k)) as T | undefined;
+      return deepClone(m.get(k)) as T | undefined;
     },
     async set(k, v) {
-      m.set(k, structuredClone(v));
+      m.set(k, deepClone(v));
     },
     async del(k) {
       m.delete(k);

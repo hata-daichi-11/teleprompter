@@ -7,7 +7,7 @@ import { DEFAULT_SETTINGS, SAMPLE_TEXT, newScript } from './core/defaults';
 import { cleanOverride, remapOverrides } from './core/overrides';
 import { computeTiming } from './core/timing';
 import type { CharInfo, CharOverride, DisplaySettings, ScriptDoc, Settings, TimingSettings } from './core/types';
-import { openBestKV } from './storage/kv';
+import { memoryKV, openBestKV } from './storage/kv';
 import { buildExport, downloadFile, parseImportJson, scriptFromText } from './storage/importExport';
 import { Repository, type ScriptMeta } from './storage/repository';
 import { ManuscriptTab } from './ui/ManuscriptTab';
@@ -17,6 +17,9 @@ import { SettingsTab } from './ui/SettingsTab';
 import { StatsBar } from './ui/StatsBar';
 import { TimingTab } from './ui/TimingTab';
 import { useDebouncedEffect } from './ui/hooks';
+import { diag, errorText, setDiagState } from './diagnostics';
+import { setBeforeUpdate, setUpdateBlocked } from './pwa';
+import { DiagnosticsPanel } from './ui/DiagnosticsPanel';
 
 type Tab = 'text' | 'timing' | 'settings';
 type Patch = { [K in keyof CharOverride]?: CharOverride[K] | undefined };
@@ -45,8 +48,13 @@ export default function App() {
   // ---- 初期読み込み ----
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      const { kv, kind } = await openBestKV();
+    const load = async (useMemory: boolean) => {
+      const { kv, kind } = useMemory
+        ? { kv: memoryKV(), kind: 'memory' as const }
+        : await openBestKV().catch((e) => {
+            diag('error', 'storage', `保存先を開けません: ${errorText(e)}`);
+            return { kv: memoryKV(), kind: 'memory' as const };
+          });
       const repo = new Repository(kv);
       repoRef.current = repo;
       const s = await repo.getSettings();
@@ -62,12 +70,20 @@ export default function App() {
       }
       if (cancelled) return;
       setStorageKind(kind);
+      setDiagState('保存先', kind);
+      diag('info', 'storage', `保存先: ${kind} / 原稿 ${list.length} 件`);
       setSettings(s);
       setMetas(list);
       setDoc(current);
       setAnalysis({ text: current.text, infos: analyzeText(current.text, simpleDictionary), dict: 'simple' });
       setLoaded(true);
-    })();
+      diag('info', 'boot', '編集画面の準備完了');
+    };
+    // 保存領域の読み込みに失敗しても、一時メモリで起動して操作できるようにする
+    load(false).catch((e) => {
+      diag('error', 'boot', `初期化に失敗したため一時メモリで起動します: ${errorText(e)}`);
+      return load(true);
+    }).catch((e) => diag('error', 'boot', `起動に失敗: ${errorText(e)}`));
     return () => {
       cancelled = true;
     };
@@ -137,6 +153,15 @@ export default function App() {
     };
   }, [flush]);
 
+  useEffect(() => {
+    setBeforeUpdate(flush);
+    return () => setBeforeUpdate(null);
+  }, [flush]);
+  useEffect(() => {
+    setUpdateBlocked(screen === 'play');
+    setDiagState('画面', screen === 'play' ? '再生モード' : '原稿編集モード');
+  }, [screen]);
+
   const showToast = (m: string) => {
     setToast(m);
     window.setTimeout(() => setToast((t) => (t === m ? null : t)), 3500);
@@ -193,9 +218,24 @@ export default function App() {
 
   const startPlay = async (from: number | null) => {
     if (!doc) return;
-    if (analysis.text !== doc.text) {
-      const r = await service.analyze(doc.text);
-      setAnalysis({ text: doc.text, infos: r.chars, dict: r.dict });
+    diag('info', 'ui', `再生ボタン（${from === null ? '先頭から' : `${from} 文字目から`}）`);
+    try {
+      if (analysis.text !== doc.text) {
+        // 解析結果が原稿に追いついていない場合だけ待つ。Worker が忙しくても最大 1.5 秒で打ち切り、
+        // 簡易解析（メインスレッドで即時）で再生を始める。再生を止めることはしない。
+        const text = doc.text;
+        const r = await Promise.race([
+          service.analyze(text),
+          new Promise<null>((res) => setTimeout(() => res(null), 1500)),
+        ]);
+        if (r) setAnalysis({ text, infos: r.chars, dict: r.dict });
+        else {
+          diag('warn', 'ui', '読み仮名の解析が間に合わないため、簡易解析で再生します');
+          setAnalysis({ text, infos: analyzeText(text, simpleDictionary), dict: 'simple' });
+        }
+      }
+    } catch (e) {
+      diag('error', 'ui', `再生前の解析に失敗: ${errorText(e)}`);
     }
     setPlayFrom(from);
     setScreen('play');
@@ -307,7 +347,10 @@ export default function App() {
       key={t}
       role="tab"
       aria-selected={tab === t}
-      onClick={() => setTab(t)}
+      onClick={() => {
+        diag('info', 'ui', `タブ: ${label}`);
+        setTab(t);
+      }}
       className={`flex-1 rounded-md px-3 py-2 text-sm font-semibold sm:flex-none ${tab === t ? 'bg-indigo-600 text-white' : 'text-neutral-700 hover:bg-neutral-200 dark:text-neutral-200 dark:hover:bg-neutral-800'}`}
       data-testid={`tab-${t}`}
     >
@@ -402,6 +445,7 @@ export default function App() {
             onModeChange={onModeChange}
           />
         )}
+        {tab === 'settings' && <DiagnosticsPanel storageKind={storageKind} dictStatus={dictStatus} />}
         <footer className="flex flex-col gap-1 pt-4 text-center text-[11px] text-neutral-500" data-testid="footer">
           <span>
             原稿と設定はこの端末のブラウザ内（{storageKind === 'indexeddb' ? 'IndexedDB' : storageKind === 'localstorage' ? 'LocalStorage' : '一時メモリ'}）にのみ保存され、外部へ送信されません。

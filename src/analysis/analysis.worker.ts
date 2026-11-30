@@ -9,9 +9,22 @@ let dict: ReadingDictionary = simpleDictionary;
 async function init(source: DictSource) {
   try {
     self.postMessage({ type: 'status', status: 'loading' });
-    const t = await buildKuromoji(dictLoader(source));
+    const t0 = performance.now();
+    const load = dictLoader(source);
+    let firstAll = 0;
+    let n = 0;
+    const t = await buildKuromoji(async (name) => {
+      const b = await load(name);
+      if (++n === 12) firstAll = performance.now();
+      return b;
+    });
+    const t1 = performance.now();
     dict = kuromojiDictionary(t);
-    self.postMessage({ type: 'status', status: 'ready' });
+    self.postMessage({
+      type: 'status',
+      status: 'ready',
+      detail: `取得 ${Math.round((firstAll || t1) - t0)} ms・構築 ${Math.round(t1 - (firstAll || t1))} ms`,
+    });
   } catch (e) {
     self.postMessage({ type: 'status', status: 'error', error: String((e as Error)?.message ?? e) });
   }

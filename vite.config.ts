@@ -1,13 +1,15 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
+import { APP_DEFINES } from './build-info.config';
 
 export default defineConfig({
   base: './',
+  define: APP_DEFINES,
   plugins: [
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
       injectRegister: null,
       includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest: {
@@ -32,6 +34,11 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,svg,png,webmanifest}', 'dict/*.dat.gz'],
         maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
         navigateFallback: 'index.html',
+        cleanupOutdatedCaches: true,
+        // 新しい Service Worker はすぐに有効化する（旧版のページは自動で再読み込みされ、
+        // 新版のページは src/pwa.ts で再生中を避けて再読み込みする）
+        skipWaiting: true,
+        clientsClaim: true,
         // 単体 HTML 版（約 23MB）はキャッシュせず、そのまま配信・ダウンロードさせる
         navigateFallbackDenylist: [/teleprompter\.html$/],
         globIgnores: ['**/teleprompter.html'],

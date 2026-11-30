@@ -1,6 +1,6 @@
 import { DEFAULT_SETTINGS, makeId, newScript } from '../core/defaults';
 import type { ScriptDoc, Settings } from '../core/types';
-import type { KV } from './kv';
+import { deepClone, type KV } from './kv';
 
 const SCRIPT_PREFIX = 'script:';
 const SETTINGS_KEY = 'settings';
@@ -71,7 +71,7 @@ export class Repository {
     if (!d) return undefined;
     const now = Date.now();
     const copy: ScriptDoc = {
-      ...structuredClone(d),
+      ...deepClone(d),
       id: makeId(),
       title: d.title + ' のコピー',
       createdAt: now,

@@ -5,11 +5,14 @@ import type { TimingResult } from '../core/timing';
 import type { CharInfo, DisplaySettings, TimeMode, TimingSettings } from '../core/types';
 import { fullscreenSupported, toggleFullscreen, useScrollLock, useWakeLock } from './hooks';
 import { acquireKeepAwake, type KeepAwakeMethod } from './keepAwake';
+import { diag, errorText, setDiagState } from '../diagnostics';
 import { IconBack, IconEdit, IconFullscreen, IconMove, IconPause, IconPlay, IconRestart, IconStop } from './icons';
 import { TIME_BOTTOM_OFFSET, charBoxStyle, positionBounds, timeBoxStyle } from './stageStyle';
 
 /** これ以上フレームが空いたら正確な再生が保証できないとみなして一時停止 */
-const HICCUP_MS = 500;
+const HICCUP_MS = 1500;
+/** 操作ボタンを表示した直後のタップを、表示のためのタップとして無視する時間 */
+const REVEAL_GUARD_MS = 350;
 const CONTROLS_HIDE_MS = 2500;
 const RATES = [0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.4, 1.5, 1.75, 2];
 
@@ -77,10 +80,22 @@ export function PlayerScreen(props: PlayerProps) {
   const awakeMethod = awakeRetry ?? initialAwake;
   // 再生ボタンなどのユーザー操作の中で取り直す（動画方式は操作が必要なブラウザがある）
   const retryAwake = useCallback(() => {
-    void acquireKeepAwake().then(setAwakeRetry);
+    // スリープ防止は補助機能。失敗しても再生には影響させない
+    try {
+      void acquireKeepAwake()
+        .then(setAwakeRetry)
+        .catch((e) => diag('warn', 'awake', `スリープ防止に失敗: ${errorText(e)}`));
+    } catch (e) {
+      diag('warn', 'awake', `スリープ防止に失敗: ${errorText(e)}`);
+    }
   }, []);
+  useEffect(() => {
+    if (awakeMethod) setDiagState('スリープ防止', { wakelock: 'Wake Lock API', video: '無音動画（代替）', none: '利用不可' }[awakeMethod]);
+  }, [awakeMethod]);
   useScrollLock(true);
 
+  const controlsVisibleRef = useRef(true);
+  const revealedAt = useRef(0);
   const poke = useCallback(() => {
     setAwake(true);
     window.clearTimeout(awakeTimer.current);
@@ -98,11 +113,26 @@ export function PlayerScreen(props: PlayerProps) {
     let lastRemain = '';
     let lastProgress = -1;
     let lastCountdown = false;
-    const frame = (now: number) => {
+    const frame = () => {
+      // 次のフレームを先に予約し、途中で例外が起きても再生ループが止まらないようにする
+      raf = requestAnimationFrame(frame);
+      try {
+        frameBody(performance.now());
+      } catch (e) {
+        if (!loopErrorLogged) diag('error', 'player', `描画処理で例外: ${errorText(e)}`);
+        loopErrorLogged = true;
+      }
+    };
+    let loopErrorLogged = false;
+    // rAF の引数ではなく performance.now() を使う（ブラウザによって時刻の基準が異なるため）
+    const frameBody = (now: number) => {
       const L = live.current;
+      // 1.5 秒以上フレームが止まった（画面ロック・アプリ切り替えなどで処理が凍結された）場合は、
+      // 正確な再生を保証できないので一時停止する
       if (engine.state === 'playing' && now - last > HICCUP_MS) {
         engine.pause(last);
-        setNotice('処理の遅延を検出したため一時停止しました');
+        setNotice('処理が一時的に止まったため一時停止しました');
+        diag('warn', 'player', `フレームが ${Math.round(now - last)} ms 止まったため一時停止`);
       }
       last = now;
       const snap = engine.update(now);
@@ -140,10 +170,11 @@ export function PlayerScreen(props: PlayerProps) {
       }
       if (stageRef.current) stageRef.current.dataset.position = snap.position.toFixed(1);
       if (snap.state !== lastState) {
+        diag('info', 'player', `状態: ${lastState ?? '—'} → ${snap.state}（位置 ${Math.round(snap.position)} ms / ${Math.round(snap.totalMs)} ms）`);
+        setDiagState('再生エンジン', `${snap.state}（位置 ${Math.round(snap.position)} / ${Math.round(snap.totalMs)} ms, 速度 ${snap.rate}x）`);
         lastState = snap.state;
         setState(snap.state);
       }
-      raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(raf);
@@ -155,6 +186,7 @@ export function PlayerScreen(props: PlayerProps) {
       if (document.visibilityState === 'hidden' && (engine.state === 'playing' || engine.state === 'countdown')) {
         engine.pause(performance.now());
         setNotice('画面が非表示になったため一時停止しました');
+        diag('info', 'player', `画面が非表示になったため一時停止（${document.visibilityState}）`);
       }
     };
     document.addEventListener('visibilitychange', onHide);
@@ -182,6 +214,7 @@ export function PlayerScreen(props: PlayerProps) {
   }, [engine, poke]);
 
   const togglePlay = useCallback(() => {
+    diag('info', 'ui', `再生/一時停止ボタン（状態: ${engine.state}）`);
     if (engine.state === 'playing' || engine.state === 'countdown') pause();
     else play();
   }, [engine, pause, play]);
@@ -270,6 +303,8 @@ export function PlayerScreen(props: PlayerProps) {
   // ---- ドラッグで位置調整 ----
   const drag = useRef<{ x: number; y: number; px: number; py: number; id: number } | null>(null);
   const onPointerDown = (e: React.PointerEvent) => {
+    // 隠れている操作ボタンを表示するためのタップ。直後の click がボタンに届かないよう時刻を記録
+    if (!controlsVisibleRef.current) revealedAt.current = performance.now();
     poke();
     if (!adjusting) return;
     drag.current = { x: e.clientX, y: e.clientY, px: display.posX, py: display.posY, id: e.pointerId };
@@ -293,6 +328,7 @@ export function PlayerScreen(props: PlayerProps) {
   };
 
   const controlsVisible = adjusting || (isRunning ? (display.autoHideControls ? awake : display.showControls || awake) : display.showControls || awake);
+  controlsVisibleRef.current = controlsVisible;
 
   const boxStyle = charBoxStyle(display);
   const btn =
@@ -364,6 +400,13 @@ export function PlayerScreen(props: PlayerProps) {
           background: controlsVisible ? 'linear-gradient(to top, rgba(0,0,0,0.55), rgba(0,0,0,0))' : 'transparent',
         }}
         onPointerDown={(e) => e.stopPropagation()}
+        onClickCapture={(e) => {
+          if (performance.now() - revealedAt.current < REVEAL_GUARD_MS) {
+            e.stopPropagation();
+            e.preventDefault();
+            diag('info', 'ui', '操作ボタンを表示したタップのため、ボタン操作は無視しました');
+          }
+        }}
         data-testid="controls"
         data-visible={controlsVisible ? '1' : '0'}
       >

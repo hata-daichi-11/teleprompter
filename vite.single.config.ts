@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { viteSingleFile } from 'vite-plugin-singlefile';
+import { APP_DEFINES } from './build-info.config';
 
 const r = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 
@@ -12,6 +13,7 @@ export default defineConfig({
   publicDir: false,
   plugins: [react(), viteSingleFile({ removeViteModuleLoader: true })],
   define: {
+    ...APP_DEFINES,
     'import.meta.env.VITE_SINGLE_FILE': JSON.stringify('true'),
   },
   resolve: {

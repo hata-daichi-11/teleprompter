@@ -85,6 +85,7 @@ export async function buildKuromoji(load: (name: string) => Promise<ArrayBuffer>
   const bufs = await Promise.all(DICT_FILES.map(async (f) => maybeGunzip(await load(f))));
   const b = Object.fromEntries(DICT_FILES.map((f, i) => [f, bufs[i]])) as Record<(typeof DICT_FILES)[number], ArrayBuffer>;
   const dic = new DynamicDictionaries();
+  installCompactTargetMap(dic.token_info_dictionary);
   dic.loadTrie(new Int32Array(b['base.dat.gz']), new Int32Array(b['check.dat.gz']));
   dic.loadTokenInfoDictionaries(
     new Uint8Array(b['tid.dat.gz']),
@@ -137,4 +138,67 @@ export function kuromojiDictionary(t: KTokenizer): ReadingDictionary {
       return list;
     },
   };
+}
+
+/**
+ * kuromoji の target_map（単語 ID → 品詞情報 ID の対応、約 39 万件）は、
+ * 標準では「数値キーのオブジェクト＋小さな配列」で保持され、約 60MB の JS メモリを使う。
+ * iPhone ではメモリ不足でタブが強制終了される原因になるため、型付き配列にまとめて保持する
+ * （JS メモリ 72MB → 11MB。解析結果は同一）。想定外のデータなら標準の読み込みに戻す。
+ */
+export function installCompactTargetMap(tid: { loadTargetMap(b: Uint8Array): unknown; target_map: unknown }): void {
+  const original = tid.loadTargetMap;
+  tid.loadTargetMap = function (this: typeof tid, u8: Uint8Array) {
+    try {
+      this.target_map = buildCompactTargetMap(u8);
+    } catch {
+      return original.call(this, u8);
+    }
+    return this;
+  };
+}
+
+export function buildCompactTargetMap(u8: Uint8Array): Record<number, ArrayLike<number>> {
+  const len = u8.length;
+  const view = new DataView(u8.buffer, u8.byteOffset, len);
+  // kuromoji の ByteBuffer.getInt と同じく、範囲外は 0 として読む（リトルエンディアン）
+  const rd = (p: number) => (p + 4 <= len ? view.getInt32(p, true) : 0);
+  let maxKey = -1;
+  let total = 0;
+  for (let pos = 4; pos + 1 <= len; ) {
+    const k = rd(pos);
+    const n = rd(pos + 4);
+    pos += 8;
+    if (n < 0 || k < 0) throw new Error('unexpected target map');
+    if (n > 0) {
+      if (k > maxKey) maxKey = k;
+      total += n;
+    }
+    pos += 4 * n;
+  }
+  const start = new Int32Array(maxKey + 1).fill(-1);
+  const count = new Int32Array(maxKey + 1);
+  const data = new Int32Array(total);
+  let w = 0;
+  for (let pos = 4; pos + 1 <= len; ) {
+    const k = rd(pos);
+    const n = rd(pos + 4);
+    pos += 8;
+    if (n > 0) {
+      if (start[k] !== -1) throw new Error('duplicate key'); // 標準の読み込みに戻す
+      start[k] = w;
+      count[k] = n;
+      for (let i = 0; i < n; i++) data[w++] = rd(pos + 4 * i);
+    }
+    pos += 4 * n;
+  }
+  return new Proxy({} as Record<number, ArrayLike<number>>, {
+    get(_t, prop) {
+      if (typeof prop !== 'string') return undefined;
+      const k = Number(prop);
+      if (!Number.isInteger(k) || k < 0 || k > maxKey) return undefined;
+      const s0 = start[k];
+      return s0 < 0 ? undefined : data.subarray(s0, s0 + count[k]);
+    },
+  });
 }

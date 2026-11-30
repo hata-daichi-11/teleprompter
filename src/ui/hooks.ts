@@ -10,12 +10,24 @@ export function useWakeLock(active: boolean): KeepAwakeMethod | null {
   useEffect(() => {
     if (!active) return;
     let disposed = false;
-    void acquireKeepAwake().then((r) => {
-      if (!disposed) setM(r);
-    });
+    try {
+      void acquireKeepAwake()
+        .then((r) => {
+          if (!disposed) setM(r);
+        })
+        .catch(() => {
+          if (!disposed) setM('none');
+        });
+    } catch {
+      setM('none');
+    }
     return () => {
       disposed = true;
-      releaseKeepAwake();
+      try {
+        releaseKeepAwake();
+      } catch {
+        /* ignore */
+      }
     };
   }, [active]);
   return m;

@@ -94,6 +94,23 @@ PWA の Service Worker と Wake Lock API は HTTPS（または localhost）で�
 
 任意の文字から再生するには、タイミングタブで文字を選んで「この文字から再生」を押すか、原稿タブで「カーソル位置から再生」を押します。
 
+## うまく動かないとき（診断機能）
+
+**設定タブ → 診断** で、次の情報を確認・コピーできます（原稿の本文は含まれません）。
+
+- アプリのバージョン、ブラウザ（User-Agent・iOS のバージョン・ホーム画面アプリか）、各機能の対応状況
+- 辞書の読み込み状態（Worker・所要時間・エラー）、再生エンジンの状態、スリープ防止の方式、Service Worker の状態
+- 操作・エラーのログ（前回の起動時のログも残るので、強制終了した場合も原因を調べられます）
+
+画面が古いまま・反応がおかしいときは、診断の **「キャッシュを消去して再読み込み」** を押してください（原稿と設定は消えません）。
+JavaScript の起動に失敗した場合は、真っ白・無反応にはならず、エラー内容と再読み込みボタンが表示されます。
+
+設計上の約束:
+
+- 辞書（展開後 約 96MB）は Web Worker の中だけで構築し、画面の操作を止めません。Worker が使えない・失敗した場合は簡易解析で続けます（単体 HTML 版のみ、Worker が使えなければメインスレッドで構築）。
+- 再生ボタンは辞書の準備を最大 1.5 秒しか待ちません。スリープ防止・全画面などの補助機能が失敗しても再生は続きます。
+- 新しいバージョンを公開すると、開いているページは自動で更新されます（再生中は終了後）。
+
 ## 時間の計算
 
 ```
@@ -145,5 +162,14 @@ e2e/run-e2e.cjs  ブラウザでの動作確認（Playwright）
 npm run typecheck
 npm test          # ユニットテスト
 npm run build:pages && npm run e2e   # Web 公開版のブラウザ確認（PC・iPhone 相当・オフライン）
-npm run e2e:single                    # 単体 HTML 版を file:// ・ネットワーク遮断で確認
+npm run e2e:single                    # 単体 HTML 版を file:// ・ネットワーク遮断で確認（BROWSER=webkit で WebKit）
+npm run e2e:webkit                    # iPhone Safari 相当（Playwright WebKit・タッチ操作）で確認
+BASE_URL=https://<GitHub ユーザー名>.github.io/teleprompter/ npm run e2e:webkit   # 公開版を確認
+```
+
+WebKit は次のコマンドで導入します（Linux ではシステムライブラリも必要です）。
+
+```bash
+npx playwright install webkit
+npx playwright install-deps webkit
 ```

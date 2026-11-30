@@ -1,16 +1,19 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { registerSW } from 'virtual:pwa-register';
 import App from './App';
-import { SINGLE_FILE } from './buildInfo';
+import { installDiagnostics } from './diagnostics';
+import { initPwa } from './pwa';
+import { ErrorBoundary } from './ui/ErrorBoundary';
 import './index.css';
+
+installDiagnostics();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );
 
-if (import.meta.env.PROD && !SINGLE_FILE && location.protocol !== 'file:') {
-  registerSW({ immediate: true });
-}
+initPwa();

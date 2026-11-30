@@ -16,6 +16,53 @@
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <title>一文字プロンプター</title>
+    <script>
+      // 起動の見張り：JavaScript の読み込み・初期化に失敗したら、無反応にせずエラーと再読み込みボタンを表示する
+      (function () {
+        var errs = (window.__bootErrors = []);
+        var shown = false;
+        function show(reason) {
+          if (window.__appMounted || shown) return;
+          shown = true;
+          var box = document.createElement('div');
+          box.id = 'boot-error';
+          box.setAttribute('role', 'alert');
+          box.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#fff;color:#111;padding:24px 16px;overflow:auto;font:15px/1.6 system-ui,sans-serif';
+          var list = errs.length ? errs.join('\n') : '（エラーの詳細は取得できませんでした）';
+          box.innerHTML = '<h1 style="font-size:18px;margin:0 0 8px">アプリを起動できませんでした</h1>' +
+            '<p style="margin:0 0 12px">' + reason + '</p>' +
+            '<p style="margin:0 0 16px"><button id="boot-reload" style="font-size:16px;padding:10px 16px;margin-right:8px">再読み込み</button>' +
+            '<button id="boot-clear" style="font-size:16px;padding:10px 16px">キャッシュを消去して再読み込み</button></p>' +
+            '<p style="margin:0 0 4px;font-size:13px;color:#555">エラー内容（お問い合わせの際はこの内容を添えてください）</p>' +
+            '<pre id="boot-errors" style="white-space:pre-wrap;word-break:break-all;background:#f4f4f5;padding:8px;font-size:12px"></pre>';
+          document.body.appendChild(box);
+          document.getElementById('boot-errors').textContent = list + '\n\nUA: ' + navigator.userAgent;
+          document.getElementById('boot-reload').onclick = function () { location.reload(); };
+          document.getElementById('boot-clear').onclick = function () {
+            var tasks = [];
+            try { if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) tasks.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); })); } catch (e) {}
+            try { if (window.caches) tasks.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); })); } catch (e) {}
+            Promise.all(tasks).then(function () { location.reload(); }, function () { location.reload(); });
+          };
+        }
+        window.__showBootError = show;
+        window.addEventListener('error', function (ev) {
+          var t = ev.target;
+          if (t && t !== window && (t.src || t.href)) {
+            errs.push('読み込み失敗: ' + (t.src || t.href));
+            if (t.tagName === 'SCRIPT') show('プログラムファイルを読み込めませんでした。通信状況を確認して再読み込みしてください。');
+          } else {
+            errs.push((ev.message || 'Error') + ' (' + String(ev.filename || '').split('/').pop() + ':' + ev.lineno + ')');
+            if (!window.__appMounted) show('起動中にエラーが発生しました。');
+          }
+        }, true);
+        window.addEventListener('unhandledrejection', function (ev) {
+          var r = ev.reason;
+          errs.push('Promise: ' + (r && r.message ? r.message : String(r)));
+        });
+        setTimeout(function () { show('起動に時間がかかりすぎています（20 秒）。再読み込みしてください。'); }, 20000);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"><div style="display:flex;min-height:100vh;align-items:center;justify-content:center;font-family:system-ui,sans-serif;color:#737373">読み込み中…</div></div>

@@ -13,7 +13,9 @@ try {
 } catch {
   playwright = require(path.join(require('child_process').execSync('npm root -g').toString().trim(), 'playwright'));
 }
-const { chromium, devices } = playwright;
+const { devices } = playwright;
+// BROWSER=webkit で WebKit（iPhone Safari 相当）でも確認できる
+const browserType = playwright[process.env.BROWSER || 'chromium'];
 
 const htmlPath = path.resolve(process.argv[2] || path.join(__dirname, '..', 'teleprompter.html'));
 // 実際の利用に近づけるため、ダウンロードフォルダ相当の場所にコピーして開く
@@ -31,7 +33,10 @@ function check(name, ok, detail = '') {
 }
 
 async function openPage(browser, ctxOpts = {}, init) {
-  const ctx = await browser.newContext({ ...ctxOpts, offline: true });
+  // WebKit は Playwright の offline モードでは file:// を開けず、通信の横取り（route）を使うと
+  // Blob URL の Worker も起動できなくなるため、遮断はせず「外部への通信が一切ない」ことを記録で確認する
+  const isWebkit = (process.env.BROWSER || 'chromium') === 'webkit';
+  const ctx = await browser.newContext({ ...ctxOpts, offline: !isWebkit });
   const page = await ctx.newPage();
   if (init) await page.addInitScript(init);
   const errors = [];
@@ -65,7 +70,8 @@ const ms = (t) => Number(/(\d+)ms/.exec(t)?.[1]);
 async function main() {
   const size = fs.statSync(htmlPath).size;
   console.log(`対象: ${htmlPath} (${(size / 1024 / 1024).toFixed(1)} MB)\nURL: ${URL}\n`);
-  const browser = await chromium.launch();
+  const browser = await browserType.launch();
+  console.log(`ブラウザ: ${process.env.BROWSER || 'chromium'} ${browser.version()}`);
 
   // ================= PC（file:// ・オフライン） =================
   {
