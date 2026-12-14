@@ -80,6 +80,22 @@ PWA の Service Worker と Wake Lock API は HTTPS（または localhost）で�
 
 ワークフローの実行結果（Artifacts）からも `teleprompter.html` をダウンロードできます。
 
+### スマートフォンで使う・ホーム画面に追加
+
+公開ページの URL をスマートフォンのブラウザで開くと、そのまま使えます。ホーム画面に追加すると、アプリのように全画面で開け、オフラインでも使えます。
+
+- **iPhone・iPad**：Safari で開き、共有ボタン → 「ホーム画面に追加」 → 「追加」。画面上部に手順を表示します。
+- **Android**：Chrome で開くと、画面上部に「ホーム画面に追加する」ボタンが出ます（出ない場合は Chrome のメニュー → 「ホーム画面に追加」／「アプリをインストール」）。
+
+案内は × で閉じられます。閉じた後も、設定タブでいつでも見られます。ホーム画面から開いたときは表示しません。
+
+スマートフォン向けの動作：
+
+- **書き出し**：iPhone・iPad のホーム画面から開いたときは、共有シート（「"ファイル" に保存」・AirDrop・メールなど）で書き出します。そのほかはダウンロードします。
+- **アプリの切り替え**：録音中にほかのアプリに切り替えたり画面を消したりすると、再生を一時停止し、そこまでの録音を保存・分析します（スマートフォンはバックグラウンドでマイクが止まり、そのままアプリが閉じられることもあるため）。再開すると新しい録音として始まります。
+- **上限**：録音は 1 回 10 分まで（PC は 15 分）、読み込めるファイルは 300MB まで（PC は 1.5GB）です。スマートフォンで撮った長い動画は、音声だけを書き出したファイル（M4A など）にするか、短く切ってから読み込んでください。
+- マイクを使うには、https の公開ページ（または localhost）で開く必要があります。
+
 ### 再生画面の操作
 
 | 操作 | ボタン | キー |
@@ -145,7 +161,7 @@ PWA の Service Worker と Wake Lock API は HTTPS（または localhost）で�
 
 - 再生画面の表示の切り替わり（どの文字を何秒に表示したか）も記録し、文ごとの区間を求めます。
 - 正確に測るため、ブラウザの自動音量調整・雑音除去・エコー除去を切り、AudioWorklet で非圧縮の PCM を取り込みます。
-- 音声は 24kHz・16bit の WAV で保存します（1 分あたり約 2.9MB、1 回最長 15 分）。
+- 音声は 24kHz・16bit の WAV で保存します（1 分あたり約 2.9MB、1 回最長 15 分・スマートフォンは 10 分）。
 - 音量・明るさはマイクと距離に左右されます。同じ端末・同じ位置で録音した回どうしで比べてください（分析画面に前回比を表示します）。
 
 ### 文字データでの書き出し
@@ -238,9 +254,11 @@ src/analysis/    kuromoji 辞書ローダー・Web Worker・解析サービス
                  （createWorker.ts: 公開版 / createWorker.single.ts: 単体 HTML 版の Blob Worker）
 vite.single.config.ts, scripts/build-single.mjs   単体 HTML 版のビルド
 src/storage/     IndexedDB / LocalStorage・原稿リポジトリ・録音の保存(takes)・JSON/TXT 入出力
-src/ui/          画面（編集タブ・再生画面・プレビュー）
+src/ui/          画面（編集タブ・再生画面・プレビュー）・保存／共有(saveFile)・ホーム画面への追加の案内(InstallBanner)
+src/platform.ts  端末・表示モード（iPhone・Android・ホーム画面から起動）の判定
+src/install.ts   ホーム画面への追加（beforeinstallprompt の保持・iOS の手順）
 tests/           ユニットテスト（Vitest、実辞書を使用）
-e2e/run-e2e.cjs  ブラウザでの動作確認（Playwright）
+e2e/            ブラウザでの動作確認（Playwright）
 ```
 
 再生エンジンは `performance.now()` を基準にした絶対時刻で位置を計算します。そのため、フレームごとの誤差は累積しません。
@@ -259,6 +277,7 @@ npm run e2e:single                    # 単体 HTML 版を file:// ・ネット�
 npm run e2e:webkit                    # iPhone Safari 相当（Playwright WebKit・タッチ操作）で確認
 npm run e2e:groups                    # 最大2・3文字表示の確認（BROWSER=webkit で WebKit）
 npm run e2e:record                    # 録音・音声分析・ファイル読み込み・文字データ書き出しの確認（Chromium の疑似マイクに合成音声を流す）
+npm run e2e:mobile                    # スマートフォン表示（Android・iPhone の画面と UA）：ホーム画面への追加・はみ出し・録音・共有での書き出し
 BASE_URL=https://<GitHub ユーザー名>.github.io/teleprompter/ npm run e2e:webkit   # 公開版を確認
 ```
 

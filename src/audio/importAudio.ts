@@ -1,11 +1,27 @@
 // 録音ファイル（音声・動画）の読み込み
 import { decodeWav } from './wav';
 import { resample } from './dsp';
+import { isMobile } from '../platform';
 
 /** 読み込んだ音声を分析・保存するサンプリング周波数（分析に使う 8kHz までの成分を十分に含む） */
 export const IMPORT_SR = 24000;
 /** 読み込める長さの上限（分） */
 export const MAX_IMPORT_MIN = 20;
+/** 読み込めるファイルの大きさの上限（MB）。ファイル全体をメモリに読み込むため、スマートフォンでは小さくする */
+export const MAX_IMPORT_MB = (() => {
+  try {
+    return isMobile() ? 300 : 1500;
+  } catch {
+    return 1500;
+  }
+})();
+
+/** 大きすぎるファイルなら、理由と対処を書いたメッセージを返す */
+export function fileSizeProblem(size: number): string | null {
+  const mb = size / 1024 / 1024;
+  if (mb <= MAX_IMPORT_MB) return null;
+  return `ファイルが大きすぎます（${Math.round(mb)}MB、この端末では ${MAX_IMPORT_MB}MB まで）。動画の場合は音声だけを書き出したファイル（M4A など）にするか、短く切り分けてから読み込んでください。`;
+}
 
 export const AUDIO_ACCEPT = 'audio/*,video/mp4,video/quicktime,video/webm,.wav,.mp3,.m4a,.aac,.ogg,.oga,.opus,.webm,.flac,.mp4,.mov';
 
@@ -13,6 +29,8 @@ type OAC = typeof OfflineAudioContext;
 
 /** 音声ファイルを読み込み、モノラル・IMPORT_SR Hz の PCM にする */
 export async function decodeAudioFile(file: Blob): Promise<{ samples: Float32Array; sampleRate: number; channels: number }> {
+  const tooBig = fileSizeProblem(file.size);
+  if (tooBig) throw new Error(tooBig);
   const buf = await file.arrayBuffer();
   const w = window as unknown as { OfflineAudioContext?: OAC; webkitOfflineAudioContext?: OAC };
   const Ctor = w.OfflineAudioContext ?? w.webkitOfflineAudioContext;

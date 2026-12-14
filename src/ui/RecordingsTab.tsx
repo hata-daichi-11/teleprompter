@@ -3,7 +3,7 @@ import { IDEAL_MORA_PER_SEC, MIN_PAUSE_SEC, type VoiceReport } from '../audio/an
 import { cachedLocalSpeech, installLocalSpeech, localSpeechAvailability, speechSupported, type LocalAvailability } from '../audio/speech';
 import { MAX_RECORD_MIN } from '../audio/recorder';
 import type { RecordingSettings } from '../core/types';
-import { downloadFile } from '../storage/importExport';
+import { saveFile } from './saveFile';
 import type { Take, TakeMeta, TakeRepository } from '../storage/takes';
 import { Button, Section, Select, Toggle } from './common';
 import { TimelineCharts } from './TimelineCharts';
@@ -65,7 +65,7 @@ export function RecordingsTab({
             <Button
               onClick={async () => {
                 const all = (await Promise.all(takes.map((t) => repo.get(t.id)))).filter((t): t is Take => !!t);
-                downloadFile(`録音の一覧_${scriptTitle || '原稿'}.csv`.replace(/[\\/:*?"<>|]/g, '_'), takesSummaryCsv(all), 'text/csv');
+                saveFile(`録音の一覧_${scriptTitle || '原稿'}.csv`.replace(/[\\/:*?"<>|]/g, '_'), takesSummaryCsv(all), 'text/csv');
               }}
               data-testid="export-takes-csv"
             >
@@ -336,21 +336,21 @@ function TakeReport({ repo, meta, prevId, onDeleted }: { repo: TakeRepository; m
           <div className="flex flex-col gap-1.5 rounded-md bg-neutral-50 p-2 dark:bg-neutral-800/60" data-testid="text-export">
             <span className="text-xs font-semibold text-neutral-600 dark:text-neutral-300">文字データで書き出す（音声は含みません）</span>
             <div className="flex flex-wrap gap-2">
-              <Button variant="primary" onClick={() => downloadFile(`${base}_report.txt`, takeReportText(take), 'text/plain')} data-testid="export-take-text">
+              <Button variant="primary" onClick={() => saveFile(`${base}_report.txt`, takeReportText(take), 'text/plain')} data-testid="export-take-text">
                 分析レポート（テキスト）
               </Button>
-              <Button onClick={() => downloadBinary(`${base}_text.zip`, textBundle(take), 'application/zip')} data-testid="export-take-zip">
+              <Button onClick={() => saveFile(`${base}_text.zip`, textBundle(take), 'application/zip')} data-testid="export-take-zip">
                 文字データ一式（ZIP）
               </Button>
               {take.transcript?.text && (
-                <Button onClick={() => downloadFile(`${base}_transcript.txt`, transcriptText(take), 'text/plain')} data-testid="export-transcript">
+                <Button onClick={() => saveFile(`${base}_transcript.txt`, transcriptText(take), 'text/plain')} data-testid="export-transcript">
                   文字起こし（テキスト）
                 </Button>
               )}
-              <Button onClick={() => downloadFile(`${base}_sentences.csv`, sentencesCsv(r), 'text/csv')}>文ごとの記録（CSV）</Button>
-              <Button onClick={() => downloadFile(`${base}_frames.csv`, framesCsv(r), 'text/csv')}>10ms ごとの記録（CSV）</Button>
-              <Button onClick={() => downloadFile(`${base}_segments.csv`, segmentsCsv(r), 'text/csv')}>発話区間と間（CSV）</Button>
-              <Button onClick={() => downloadFile(`${base}.json`, JSON.stringify(take, null, 2))} data-testid="export-take-json">
+              <Button onClick={() => saveFile(`${base}_sentences.csv`, sentencesCsv(r), 'text/csv')}>文ごとの記録（CSV）</Button>
+              <Button onClick={() => saveFile(`${base}_frames.csv`, framesCsv(r), 'text/csv')}>10ms ごとの記録（CSV）</Button>
+              <Button onClick={() => saveFile(`${base}_segments.csv`, segmentsCsv(r), 'text/csv')}>発話区間と間（CSV）</Button>
+              <Button onClick={() => saveFile(`${base}.json`, JSON.stringify(take, null, 2), 'application/json')} data-testid="export-take-json">
                 すべての値（JSON）
               </Button>
             </div>
@@ -358,7 +358,7 @@ function TakeReport({ repo, meta, prevId, onDeleted }: { repo: TakeRepository; m
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {wavRef.current && (
-              <Button variant="ghost" onClick={() => downloadBinary(`${base}.wav`, wavRef.current!, 'audio/wav')}>
+              <Button variant="ghost" onClick={() => saveFile(`${base}.wav`, wavRef.current!, 'audio/wav')}>
                 音声ファイル（WAV）
               </Button>
             )}
@@ -645,13 +645,3 @@ function RecorderConditions({ take }: { take: Take }) {
   );
 }
 
-function downloadBinary(name: string, data: ArrayBuffer | Uint8Array, type: string) {
-  const url = URL.createObjectURL(new Blob([data], { type }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}

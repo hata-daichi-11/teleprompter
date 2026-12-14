@@ -283,11 +283,21 @@ export function PlayerScreen(props: PlayerProps) {
 
   // ---- バックグラウンド化で自動一時停止 ----
   useEffect(() => {
-    const onHide = () => {
-      if (document.visibilityState === 'hidden' && (engine.state === 'playing' || engine.state === 'countdown')) {
+    const onHide = (e: Event) => {
+      if (document.visibilityState !== 'hidden' && e.type !== 'pagehide') return;
+      const wasPlaying = engine.state === 'playing' || engine.state === 'countdown';
+      if (wasPlaying) {
         engine.pause(performance.now());
-        setNotice('画面が非表示になったため一時停止しました');
         diag('info', 'player', `画面が非表示になったため一時停止（${document.visibilityState}）`);
+      }
+      // スマートフォンではバックグラウンドでマイクが止まり、そのまま閉じられることもあるため、
+      // 録音はここまでの分で区切って保存する（再開すると新しい録音として始まる）
+      if (sessionRef.current) {
+        diag('info', 'player', '画面が非表示になったため録音を区切って保存');
+        void endSessionRef.current();
+        setNotice('画面が非表示になったため一時停止し、ここまでの録音を保存しました');
+      } else if (wasPlaying) {
+        setNotice('画面が非表示になったため一時停止しました');
       }
     };
     document.addEventListener('visibilitychange', onHide);

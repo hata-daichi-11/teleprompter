@@ -16,7 +16,8 @@
     "e2e:single": "node e2e/run-single.cjs",
     "e2e:webkit": "node e2e/run-webkit.cjs",
     "e2e:groups": "node e2e/run-groups.cjs",
-    "e2e:record": "node e2e/run-record.cjs"
+    "e2e:record": "node e2e/run-record.cjs",
+    "e2e:mobile": "node e2e/run-mobile.cjs"
   },
   "dependencies": {
     "fflate": "^0.8.2",

@@ -1,6 +1,6 @@
 // 録音ファイルを読み込んで分析する
 import { useRef, useState } from 'react';
-import { AUDIO_ACCEPT, MAX_IMPORT_MIN } from '../audio/importAudio';
+import { AUDIO_ACCEPT, MAX_IMPORT_MB, MAX_IMPORT_MIN, fileSizeProblem } from '../audio/importAudio';
 import { parseTranscriptFile } from '../audio/transcript';
 import { Button, Section, Toggle } from './common';
 
@@ -25,6 +25,7 @@ export function ImportSection({
   busy: boolean;
 }) {
   const [file, setFile] = useState<File | null>(null);
+  const sizeProblem = file ? fileSizeProblem(file.size) : null;
   const [useScript, setUseScript] = useState(true);
   const [saveAudio, setSaveAudio] = useState(true);
   const [transcript, setTranscript] = useState('');
@@ -36,7 +37,7 @@ export function ImportSection({
     <Section title="録音ファイルを読み込んで分析">
       <div className="flex flex-col gap-2 text-sm" data-testid="import-section">
         <p className="text-neutral-600 dark:text-neutral-300">
-          ほかのアプリで録音・録画したファイル（WAV・MP3・M4A・動画の音声など、{MAX_IMPORT_MIN} 分まで）を、この端末の中で同じ方法で分析します。
+          ほかのアプリで録音・録画したファイル（WAV・MP3・M4A・動画の音声など、{MAX_IMPORT_MIN} 分・{MAX_IMPORT_MB}MB まで）を、この端末の中で同じ方法で分析します。
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <Button onClick={() => fileRef.current?.click()} data-testid="import-choose">
@@ -57,6 +58,11 @@ export function ImportSection({
             }}
           />
         </div>
+        {sizeProblem && (
+          <p className="rounded-md bg-amber-50 p-2 text-amber-800 dark:bg-amber-950 dark:text-amber-200" role="alert" data-testid="import-size-problem">
+            {sizeProblem}
+          </p>
+        )}
         <Toggle
           checked={useScript}
           onChange={setUseScript}
@@ -95,7 +101,7 @@ export function ImportSection({
         <div>
           <Button
             variant="primary"
-            disabled={!file || busy}
+            disabled={!file || busy || !!sizeProblem}
             onClick={() => file && onImport({ file, useScript, transcript, saveAudio: binary && saveAudio })}
             data-testid="import-analyze"
           >

@@ -1,5 +1,6 @@
 // マイクからの録音（Web Audio で PCM をそのまま取り込む。圧縮しないので分析が正確）
 import { diag, errorText } from '../diagnostics';
+import { isMobile } from '../platform';
 
 export type CaptureMethod = 'worklet' | 'script-processor' | 'file';
 
@@ -14,8 +15,16 @@ export interface RecorderInfo {
   channelCount?: number;
 }
 
-/** 録音の上限（分）。超えたら自動で止める */
-export const MAX_RECORD_MIN = 15;
+/** 録音の上限（分）。超えたら自動で止める（スマートフォンはメモリが少ないため短くする） */
+export const MAX_RECORD_MIN = safeIsMobile() ? 10 : 15;
+
+function safeIsMobile(): boolean {
+  try {
+    return isMobile();
+  } catch {
+    return false;
+  }
+}
 
 const WORKLET_CODE = `
 class CaptureProcessor extends AudioWorkletProcessor {
@@ -199,11 +208,14 @@ export class VoiceRecorder {
     void this.ctx.close().catch(() => {});
     const samples = new Float32Array(this.total);
     let o = 0;
-    for (const c of this.chunks) {
-      samples.set(c, o);
-      o += c.length;
-    }
+    // コピーした断片から順に手放し、スマートフォンでもメモリの使用量が倍にならないようにする
+    const chunks = this.chunks;
     this.chunks = [];
+    for (let i = 0; i < chunks.length; i++) {
+      samples.set(chunks[i], o);
+      o += chunks[i].length;
+      (chunks as (Float32Array | null)[])[i] = null;
+    }
     return { samples, sampleRate: this.ctx.sampleRate, startPerf };
   }
 

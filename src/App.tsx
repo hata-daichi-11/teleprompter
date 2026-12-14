@@ -8,7 +8,9 @@ import { cleanOverride, remapOverrides } from './core/overrides';
 import { computeTiming } from './core/timing';
 import type { CharInfo, CharOverride, DisplaySettings, GroupEdit, ScriptDoc, Settings, TimingSettings } from './core/types';
 import { memoryKV, openBestKV } from './storage/kv';
-import { buildExport, downloadFile, parseImportJson, scriptFromText } from './storage/importExport';
+import { buildExport, parseImportJson, scriptFromText } from './storage/importExport';
+import { saveFile } from './ui/saveFile';
+import { InstallBanner } from './ui/InstallBanner';
 import { Repository, type ScriptMeta } from './storage/repository';
 import { ManuscriptTab } from './ui/ManuscriptTab';
 import { PlayerScreen } from './ui/PlayerScreen';
@@ -442,14 +444,14 @@ export default function App() {
   const exportCurrent = async () => {
     if (!doc) return;
     await flush();
-    downloadFile(`${safeName(doc.title)}.json`, JSON.stringify(buildExport([doc], settings), null, 2));
+    await saveFile(`${safeName(doc.title)}.json`, JSON.stringify(buildExport([doc], settings), null, 2), 'application/json');
   };
   const exportAll = async () => {
     await flush();
     const repo = repoRef.current!;
     const list = await repo.listScripts();
     const docs = (await Promise.all(list.map((m) => repo.getScript(m.id)))).filter((d): d is ScriptDoc => !!d);
-    downloadFile(`ichimoji-prompter-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(buildExport(docs, settings), null, 2));
+    await saveFile(`ichimoji-prompter-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(buildExport(docs, settings), null, 2), 'application/json');
   };
 
   latest.current = { doc, infos, result, settings };
@@ -500,7 +502,7 @@ export default function App() {
         diag('info', 'ui', `タブ: ${label}`);
         setTab(t);
       }}
-      className={`flex-1 rounded-md px-3 py-2 text-sm font-semibold sm:flex-none ${tab === t ? 'bg-indigo-600 text-white' : 'text-neutral-700 hover:bg-neutral-200 dark:text-neutral-200 dark:hover:bg-neutral-800'}`}
+      className={`min-w-0 flex-1 whitespace-nowrap rounded-md px-1.5 py-2 text-sm font-semibold max-[359px]:text-[13px] sm:flex-none sm:px-3 ${tab === t ? 'bg-indigo-600 text-white' : 'text-neutral-700 hover:bg-neutral-200 dark:text-neutral-200 dark:hover:bg-neutral-800'}`}
       data-testid={`tab-${t}`}
     >
       {label}
@@ -509,6 +511,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-neutral-100 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+      {/* ホーム画面から開いた iPhone では状態バーの文字が白なので、その下を黒くして読めるようにする */}
+      <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 z-30 bg-black" style={{ height: 'env(safe-area-inset-top, 0px)' }} />
       <header
         className="sticky top-0 z-20 border-b border-neutral-200 bg-white/95 px-3 py-2 backdrop-blur dark:border-neutral-800 dark:bg-neutral-900/95"
         style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 8px)', paddingLeft: 'calc(env(safe-area-inset-left, 0px) + 12px)', paddingRight: 'calc(env(safe-area-inset-right, 0px) + 12px)' }}
@@ -546,6 +550,7 @@ export default function App() {
             ⚠ このブラウザ（またはこの開き方）では原稿を保存できません。ページを閉じると内容が消えるため、「原稿 ▾ → この原稿を JSON で書き出し」で保存してください。次回は「読み込み」から復元できます。
           </div>
         )}
+        <InstallBanner />
         <StatsBar
           doc={doc}
           result={result}
@@ -624,6 +629,7 @@ export default function App() {
             busy={processing !== null}
           />
         )}
+        {tab === 'settings' && <InstallBanner always />}
         {tab === 'settings' && <DiagnosticsPanel storageKind={storageKind} dictStatus={dictStatus} />}
         <footer className="flex flex-col gap-1 pt-4 text-center text-[11px] text-neutral-500" data-testid="footer">
           <span>

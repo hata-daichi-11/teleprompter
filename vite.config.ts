@@ -17,6 +17,7 @@ export default defineConfig({
         short_name: '一文字',
         description: '動画面接・自己PR動画のための一文字表示型テレプロンプター',
         lang: 'ja',
+        id: './',
         start_url: './',
         scope: './',
         display: 'standalone',

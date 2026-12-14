@@ -132,3 +132,13 @@ describe('文字起こしファイルの読み込み', () => {
     expect(p.segments[1].t).toBe(62);
   });
 });
+
+describe('読み込むファイルの大きさ', () => {
+  it('上限を超えると理由と対処を返す', async () => {
+    const { fileSizeProblem, MAX_IMPORT_MB } = await import('../src/audio/importAudio');
+    expect(fileSizeProblem(10 * 1024 * 1024)).toBeNull();
+    const msg = fileSizeProblem((MAX_IMPORT_MB + 1) * 1024 * 1024);
+    expect(msg).toContain('大きすぎます');
+    expect(msg).toContain('音声だけ');
+  });
+});
