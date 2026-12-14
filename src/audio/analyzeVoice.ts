@@ -47,6 +47,11 @@ export interface AnalyzeInput {
   sentences: SentenceRef[];
   /** 文字起こしと原稿の照合結果（読み仮名で照合） */
   align?: AlignResult | null;
+  /**
+   * 表示の記録がない録音（読み込んだ音声ファイル）で、原稿全体を読んだものとして
+   * 文の区間を発話区間とモーラ数から推定する
+   */
+  estimateTimeline?: boolean;
 }
 
 export interface SentenceStat {
@@ -86,6 +91,13 @@ export interface VoiceReport {
   version: 1;
   durationSec: number;
   sampleRate: number;
+  /**
+   * 文の区間の求め方：'display' 再生画面の表示の記録 / 'estimated' 発話区間とモーラ数から推定 /
+   * 'none' 原稿と対応付けない（古い記録では省略 = 'display'）
+   */
+  timeline?: 'display' | 'estimated' | 'none';
+  /** 推定した表示の区間（timeline = 'estimated' のとき） */
+  estimatedEvents?: DisplayEvent[];
   pitch: {
     medianHz: number | null;
     meanHz: number | null;
@@ -296,11 +308,14 @@ export async function analyzeVoice(input: AnalyzeInput, opts: AnalyzeOptions = {
   await yieldFn();
 
   // ---- 表示の記録から、原稿を読んだ区間・文ごとの区間を求める ----
+  const estimated = !!input.estimateTimeline && input.events.length === 0 && input.units.length > 0;
+  const events = estimated ? estimateEvents(input.units, segments) : input.events;
+  const timeline: VoiceReport['timeline'] = estimated ? 'estimated' : events.length ? 'display' : 'none';
   const unitByHead = new Map(input.units.map((u) => [u.head, u]));
   const intervals: { char: number; a: number; b: number }[] = [];
-  for (let i = 0; i < input.events.length; i++) {
-    const e = input.events[i];
-    const b = i + 1 < input.events.length ? input.events[i + 1].t : durationSec;
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i];
+    const b = i + 1 < events.length ? events[i + 1].t : durationSec;
     if (e.char >= 0 && b > e.t) intervals.push({ char: e.char, a: e.t, b });
   }
   const heads = new Set(intervals.map((v) => v.char));
@@ -317,7 +332,7 @@ export async function analyzeVoice(input: AnalyzeInput, opts: AnalyzeOptions = {
   const lastShown = intervals.length ? intervals[intervals.length - 1].b : durationSec;
   // 反応の遅れ：最初の文字を表示してから 3 秒以内に始まった最初の発話
   let onsetLag: number | null = null;
-  if (intervals.length) {
+  if (intervals.length && !estimated) {
     const seg = segments.find(([a]) => a >= firstShown - 0.3 && a <= firstShown + 3);
     if (seg) onsetLag = r2(Math.max(0, seg[0] - firstShown));
   }
@@ -404,6 +419,8 @@ export async function analyzeVoice(input: AnalyzeInput, opts: AnalyzeOptions = {
     version: 1,
     durationSec: r2(durationSec),
     sampleRate: sr,
+    timeline,
+    ...(estimated ? { estimatedEvents: events } : {}),
     pitch: {
       medianHz: fin(r1(median(readF0))),
       meanHz: fin(r1(mean(readF0))),
@@ -463,6 +480,95 @@ export async function analyzeVoice(input: AnalyzeInput, opts: AnalyzeOptions = {
   report.intelligibility = scoreIntelligibility(report, endingDrops);
   progress(1);
   return report;
+}
+
+/**
+ * 表示の記録がない録音で、原稿全体を最初から最後まで読んだものとして、各表示単位の区間を推定する。
+ * 1. 発話時間（間を除く）をモーラ数の比で各文に割り当て、文の境目を最も近い間（2 秒以内）に合わせる
+ * 2. 文の中では、発話時間をモーラ数の比で各表示単位に割り当てる
+ * 最後の文の後は無表示（char = -1）にする。
+ */
+export function estimateEvents(units: DisplayUnit[], segments: [number, number][]): DisplayEvent[] {
+  const totalMorae = units.reduce((s, u) => s + u.morae, 0);
+  if (!segments.length || totalMorae <= 0) return [];
+  const cum: number[] = [0];
+  for (const [a, b] of segments) cum.push(cum[cum.length - 1] + (b - a));
+  const speechTotal = cum[cum.length - 1];
+  /** 発話時間上の位置（0〜speechTotal）→ 録音上の時刻 */
+  const clock = (pos: number) => {
+    const p = Math.max(0, Math.min(speechTotal, pos));
+    for (let i = 0; i < segments.length; i++) {
+      if (p <= cum[i + 1] + 1e-9) return segments[i][0] + (p - cum[i]);
+    }
+    return segments[segments.length - 1][1];
+  };
+  /** 録音上の時刻 → 発話時間上の位置 */
+  const speechPos = (t: number) => {
+    for (let i = 0; i < segments.length; i++) {
+      const [a, b] = segments[i];
+      if (t < a) return cum[i];
+      if (t <= b) return cum[i] + (t - a);
+    }
+    return speechTotal;
+  };
+  const pauses: [number, number][] = [];
+  for (let i = 1; i < segments.length; i++) pauses.push([segments[i - 1][1], segments[i][0]]);
+
+  // 文ごとにまとめる（表示順のまま）
+  const groups: DisplayUnit[][] = [];
+  for (const u of units) {
+    const last = groups[groups.length - 1];
+    if (last && last[0].sentence === u.sentence) last.push(u);
+    else groups.push([u]);
+  }
+  // 文の境目（録音上の時刻）：終わり end[k] と次の文の始まり start[k+1]
+  const starts: number[] = [segments[0][0]];
+  const ends: number[] = [];
+  let m = 0;
+  for (let k = 0; k < groups.length; k++) {
+    m += groups[k].reduce((s, u) => s + u.morae, 0);
+    if (k === groups.length - 1) {
+      ends.push(segments[segments.length - 1][1]);
+      break;
+    }
+    const b = clock((speechTotal * m) / totalMorae);
+    let best: [number, number] | null = null;
+    let bestD = 2;
+    for (const p of pauses) {
+      if (p[0] < starts[k]) continue;
+      const d = b < p[0] ? p[0] - b : b > p[1] ? b - p[1] : 0;
+      if (d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+    ends.push(best ? best[0] : b);
+    starts.push(best ? best[1] : b);
+  }
+  const out: DisplayEvent[] = [];
+  for (let k = 0; k < groups.length; k++) {
+    const g = groups[k];
+    const gm = g.reduce((s, u) => s + u.morae, 0);
+    const pa = speechPos(starts[k]);
+    const pb = Math.max(pa, speechPos(ends[k]));
+    let acc = 0;
+    for (const u of g) {
+      const t = k === 0 && acc === 0 ? starts[k] : clock(pa + ((pb - pa) * acc) / (gm || 1));
+      out.push({ t: Math.round(Math.max(starts[k], t) * 1000) / 1000, char: u.head });
+      acc += u.morae;
+    }
+    // 文の後の間は無表示
+    const nextStart = k + 1 < groups.length ? starts[k + 1] : Infinity;
+    if (ends[k] < nextStart) out.push({ t: Math.round(ends[k] * 1000) / 1000, char: -1 });
+  }
+  // 時刻が同じ・逆転しているものを整える
+  const clean: DisplayEvent[] = [];
+  for (const e of out) {
+    const last = clean[clean.length - 1];
+    if (last && e.t <= last.t) clean[clean.length - 1] = { t: last.t, char: e.char === -1 ? last.char : e.char };
+    else clean.push(e);
+  }
+  return clean;
 }
 
 /** 値 v の連続が minLen フレーム未満なら反転させる */

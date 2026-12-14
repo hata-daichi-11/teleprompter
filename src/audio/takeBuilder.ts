@@ -54,42 +54,55 @@ export function readingText(chars: CharInfo[]): string {
   return chars.map((c) => (c.kind === 'speech' ? c.reading || c.ch : '')).join('');
 }
 
-export async function buildTake(raw: RawTake, ctx: TakeContext, deps: TakeDeps, saveAudio: boolean): Promise<{ take: Take; wav: ArrayBuffer | null }> {
-  const units = displayUnits(ctx.infos, ctx.timing);
-  const sentences = sentenceRefs(ctx.infos);
+export interface BuildOptions {
+  saveAudio: boolean;
+  /** 録音の入手元（読み込んだファイルの場合） */
+  source?: Take['source'];
+  /** 原稿と対応付ける（false なら声の分析だけをする） */
+  useScript?: boolean;
+}
+
+export async function buildTake(raw: RawTake, ctx: TakeContext, deps: TakeDeps, opts: BuildOptions): Promise<{ take: Take; wav: ArrayBuffer | null }> {
+  const useScript = opts.useScript !== false;
+  const fromFile = opts.source?.kind === 'file';
+  const units = useScript ? displayUnits(ctx.infos, ctx.timing) : [];
+  const sentences = useScript ? sentenceRefs(ctx.infos) : [];
 
   // ---- 文字起こしと原稿の照合（読み仮名どうしで比べるので、漢字・数字の表記の違いに左右されない） ----
   let transcript: Take['transcript'] = null;
   let align = null;
-  if (raw.transcribeMode !== 'off') {
+  if (raw.transcribeMode !== 'off' || raw.transcript.length) {
     const text = raw.transcript.map((s) => s.text).join('');
     let refReading = '';
     let hypReading = '';
     let diff: NonNullable<Take['transcript']>['diff'] = [];
-    if (text) {
+    if (text && useScript) {
       const shown = new Set(raw.events.map((e) => e.char));
       const groupChars = ctx.timing.groups.filter((g) => shown.has(g.chars[0])).flatMap((g) => g.chars);
-      const refChars = (groupChars.length ? groupChars : ctx.infos.map((c) => c.i)).map((i) => ctx.infos[i]).filter(Boolean);
+      // 原稿も文字起こしと同じ方法で解析し直す（画面の解析が簡易解析のままでも、両者を同じ条件で比べる）
+      const refInfos = await deps.analyze(ctx.text);
+      const sameText = refInfos.length === ctx.infos.length;
+      const refChars = (groupChars.length && sameText ? groupChars : refInfos.map((c) => c.i)).map((i) => refInfos[i]).filter(Boolean);
       refReading = normalizeForCompare(readingText(refChars)).join('');
       hypReading = normalizeForCompare(readingText(await deps.analyze(text))).join('');
       align = alignChars([...refReading], [...hypReading]);
       diff = compactAlign(align.items);
     }
-    transcript = { mode: raw.transcribeMode, segments: raw.transcript, text, error: raw.transcriptError, refReading, hypReading, diff };
+    transcript = { mode: raw.transcribeMode === 'off' ? 'file' : raw.transcribeMode, segments: raw.transcript, text, error: raw.transcriptError, refReading, hypReading, diff };
   }
 
   const report = await analyzeVoice(
-    { samples: raw.samples, sampleRate: raw.sampleRate, events: raw.events, units, sentences, align },
+    { samples: raw.samples, sampleRate: raw.sampleRate, events: raw.events, units, sentences, align, estimateTimeline: fromFile && useScript },
     { onProgress: deps.onProgress, yieldFn: deps.yieldFn },
   );
 
-  const wav = saveAudio ? encodeWav(resample(raw.samples, raw.sampleRate, STORE_SR), STORE_SR) : null;
+  const wav = opts.saveAudio ? encodeWav(resample(raw.samples, raw.sampleRate, STORE_SR), STORE_SR) : null;
   const take: Take = {
     id: makeId(),
     scriptId: ctx.scriptId,
     scriptTitle: ctx.scriptTitle,
     createdAt: raw.startedAt,
-    scriptText: ctx.text,
+    scriptText: useScript ? ctx.text : '',
     sentences,
     events: raw.events,
     recorder: raw.info,
@@ -97,6 +110,7 @@ export async function buildTake(raw: RawTake, ctx: TakeContext, deps: TakeDeps, 
     transcript,
     report,
     audioRate: wav ? STORE_SR : null,
+    source: opts.source ?? { kind: 'live' },
   };
   return { take, wav };
 }

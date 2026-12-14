@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loudness, resample, yinFrame, hzToSt } from '../src/audio/dsp';
-import { analyzeVoice, type DisplayEvent, type DisplayUnit } from '../src/audio/analyzeVoice';
+import { analyzeVoice, estimateEvents, type DisplayEvent, type DisplayUnit } from '../src/audio/analyzeVoice';
 import { alignChars, compactAlign, normalizeForCompare } from '../src/audio/transcript';
 import { decodeWav, encodeWav } from '../src/audio/wav';
 
@@ -186,10 +186,65 @@ describe('音声分析', () => {
     expect(r.intelligibility.components.some((c) => c.key === 'asr' && c.score === 100)).toBe(true);
   });
 
+  it('読み込んだ録音（表示の記録なし）では、文の区間を発話区間とモーラ数から推定する', async () => {
+    const r = await analyzeVoice({
+      samples: audio,
+      sampleRate: sr,
+      events: [],
+      units,
+      sentences: [
+        { index: 0, text: '文1。' },
+        { index: 1, text: '文2。' },
+      ],
+      estimateTimeline: true,
+    });
+    expect(r.timeline).toBe('estimated');
+    expect(r.rate.onsetLagSec).toBeNull();
+    expect(r.rate.moraeRead).toBe(18);
+    expect(r.sentences.length).toBe(2);
+    // 文の境目は間（s1End〜s2Start）に合わせる
+    expect(Math.abs(r.sentences[0].end - s1End)).toBeLessThan(0.1);
+    expect(Math.abs(r.sentences[1].start - s2Start)).toBeLessThan(0.1);
+    expect(Math.abs(r.sentences[0].f0MedianHz! - 150)).toBeLessThan(1.5);
+    expect(Math.abs(r.sentences[1].f0MedianHz! - 220)).toBeLessThan(2);
+    expect(r.estimatedEvents!.length).toBeGreaterThan(9);
+  });
+
+  it('原稿と対応付けない場合は文ごとの記録を作らない', async () => {
+    const r = await analyzeVoice({ samples: audio, sampleRate: sr, events: [], units: [], sentences: [] });
+    expect(r.timeline).toBe('none');
+    expect(r.sentences.length).toBe(0);
+    expect(r.rate.articulationMoraPerSec).toBeNull();
+    expect(r.rate.nucleiPerSec).not.toBeNull();
+  });
+
   it('音割れを検出する', async () => {
     const loud = sine(200, 2, 16000, 1.2).map((v) => Math.max(-1, Math.min(1, v)));
     const r = await analyzeVoice({ samples: loud, sampleRate: 16000, events: [], units: [], sentences: [] });
     expect(r.loudness.clipRatio).toBeGreaterThan(0.1);
+  });
+});
+
+describe('区間の推定', () => {
+  it('モーラ数の比で割り当て、文の境目を近くの間に合わせる', () => {
+    const units: DisplayUnit[] = [
+      { head: 0, sentence: 0, morae: 4, chars: 2 },
+      { head: 2, sentence: 0, morae: 4, chars: 2 },
+      { head: 4, sentence: 1, morae: 2, chars: 1 },
+      { head: 5, sentence: 1, morae: 6, chars: 3 },
+    ];
+    // 発話 0〜2 秒・（間）・2.8〜4.6 秒：モーラ比では境目は 1.9 秒付近だが、間（2〜2.8 秒）に合わせる
+    const ev = estimateEvents(units, [
+      [0, 2],
+      [2.8, 4.6],
+    ]);
+    expect(ev.map((e) => e.char)).toEqual([0, 2, -1, 4, 5, -1]);
+    expect(ev[5].t).toBeCloseTo(4.6, 5);
+    expect(ev[1].t).toBeCloseTo(1, 1);
+    expect(ev[2].t).toBeCloseTo(2, 5);
+    expect(ev[3].t).toBeCloseTo(2.8, 5);
+    expect(ev[4].t).toBeCloseTo(2.8 + 1.8 * (2 / 8), 2);
+    expect(estimateEvents(units, [])).toEqual([]);
   });
 });
 

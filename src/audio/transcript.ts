@@ -93,3 +93,41 @@ export function compactAlign(items: AlignItem[]): { op: AlignOp; ref: string; hy
   }
   return out;
 }
+
+export interface ParsedTranscript {
+  text: string;
+  /** 区切りごとの文字起こし（t は区切りの終わりの時刻、秒。時刻がなければ 0） */
+  segments: { t: number; text: string; confidence: null }[];
+}
+
+const TIME = /(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/;
+
+function toSec(m: RegExpExecArray): number {
+  return (Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4].padEnd(3, '0')) / 1000);
+}
+
+/**
+ * 文字起こしのテキストを読み込む。字幕形式（SRT・WebVTT）なら時刻・番号・タグを除いて
+ * 区切りごとに分け、それ以外はそのまま 1 つの文章として扱う。
+ */
+export function parseTranscriptFile(content: string): ParsedTranscript {
+  const src = content.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  if (!/-->/.test(src)) {
+    const text = src.trim();
+    return { text, segments: text ? [{ t: 0, text, confidence: null }] : [] };
+  }
+  const segments: ParsedTranscript['segments'] = [];
+  for (const block of src.split(/\n\s*\n/)) {
+    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+    const ti = lines.findIndex((l) => l.includes('-->'));
+    if (ti < 0) continue; // WEBVTT の見出し・NOTE・STYLE など
+    const end = TIME.exec(lines[ti].split('-->')[1] ?? '');
+    const text = lines
+      .slice(ti + 1)
+      .map((l) => l.replace(/<[^>]+>/g, '').replace(/\{[^}]+\}/g, ''))
+      .join('')
+      .trim();
+    if (text) segments.push({ t: end ? Math.round(toSec(end) * 1000) / 1000 : 0, text, confidence: null });
+  }
+  return { text: segments.map((s) => s.text).join('\n'), segments };
+}

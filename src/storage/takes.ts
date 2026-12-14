@@ -6,7 +6,8 @@ import type { AlignOp } from '../audio/transcript';
 import type { KV } from './kv';
 
 export interface TakeTranscript {
-  mode: TranscribeMode;
+  /** 'file' は読み込んだテキスト（録音ファイルの分析時） */
+  mode: TranscribeMode | 'file';
   segments: TranscriptSegment[];
   text: string;
   error: string | null;
@@ -32,6 +33,8 @@ export interface Take {
   report: VoiceReport;
   /** 保存した音声（WAV）のサンプリング周波数。音声を保存していなければ null */
   audioRate: number | null;
+  /** 録音の入手元（古い記録では省略 = 再生しながら録音） */
+  source?: { kind: 'live' } | { kind: 'file'; name: string; size: number };
 }
 
 export interface TakeMeta {
@@ -47,6 +50,7 @@ export interface TakeMeta {
   lufs: number | null;
   moraPerSec: number | null;
   accuracy: number | null;
+  fromFile?: boolean;
 }
 
 const INDEX = 'takes-index';
@@ -67,6 +71,7 @@ export function takeMeta(t: Take): TakeMeta {
     lufs: t.report.loudness.integratedLufs,
     moraPerSec: t.report.rate.articulationMoraPerSec,
     accuracy: t.report.transcript?.accuracy ?? null,
+    fromFile: t.source?.kind === 'file',
   };
 }
 

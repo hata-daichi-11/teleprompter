@@ -1,7 +1,7 @@
 // マイクからの録音（Web Audio で PCM をそのまま取り込む。圧縮しないので分析が正確）
 import { diag, errorText } from '../diagnostics';
 
-export type CaptureMethod = 'worklet' | 'script-processor';
+export type CaptureMethod = 'worklet' | 'script-processor' | 'file';
 
 export interface RecorderInfo {
   sampleRate: number;

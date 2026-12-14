@@ -9,6 +9,8 @@ import { Button, Section, Select, Toggle } from './common';
 import { TimelineCharts } from './TimelineCharts';
 import { IconPlay } from './icons';
 import { diag, errorText } from '../diagnostics';
+import { framesCsv, segmentsCsv, sentencesCsv, sourceText, takeReportText, takesSummaryCsv, textBundle, timelineText, transcriptText } from '../audio/reportText';
+import { ImportSection, type ImportRequest } from './ImportSection';
 
 const fmt = (v: number | null | undefined, digits = 0, unit = '') =>
   v === null || v === undefined || !Number.isFinite(v) ? '—' : `${v.toFixed(digits)}${unit ? ` ${unit}` : ''}`;
@@ -31,6 +33,9 @@ export function RecordingsTab({
   canRecord,
   onPlay,
   canPlay,
+  onImport,
+  scriptTitle,
+  busy,
 }: {
   repo: TakeRepository;
   takes: TakeMeta[];
@@ -42,15 +47,31 @@ export function RecordingsTab({
   canRecord: boolean;
   onPlay: () => void;
   canPlay: boolean;
+  /** 録音ファイルを読み込んで分析する */
+  onImport: (req: ImportRequest) => void;
+  scriptTitle: string;
+  busy: boolean;
 }) {
   const current = takes.find((t) => t.id === selected) ?? takes[0] ?? null;
   const prev = current ? takes[takes.indexOf(current) + 1] ?? null : null;
   return (
     <div className="flex flex-col gap-3" data-testid="recordings-tab">
       <RecordingSettingsSection recording={recording} onRecording={onRecording} canRecord={canRecord} binary={repo.binary} onPlay={onPlay} canPlay={canPlay} />
+      <ImportSection scriptTitle={scriptTitle} binary={repo.binary} onImport={onImport} busy={busy} />
       {takes.length > 0 && (
         <Section title={`録音の記録（${takes.length} 件）`}>
           <TakeList takes={takes} current={current?.id ?? null} onSelect={onSelect} />
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button
+              onClick={async () => {
+                const all = (await Promise.all(takes.map((t) => repo.get(t.id)))).filter((t): t is Take => !!t);
+                downloadFile(`録音の一覧_${scriptTitle || '原稿'}.csv`.replace(/[\\/:*?"<>|]/g, '_'), takesSummaryCsv(all), 'text/csv');
+              }}
+              data-testid="export-takes-csv"
+            >
+              一覧を CSV で書き出し（全 {takes.length} 件の数値・文字起こし）
+            </Button>
+          </div>
         </Section>
       )}
       {current && <TakeReport key={current.id} repo={repo} meta={current} prevId={prev?.id ?? null} onDeleted={() => { onSelect(null); onChanged(); }} />}
@@ -204,7 +225,10 @@ function TakeList({ takes, current, onSelect }: { takes: TakeMeta[]; current: st
               aria-selected={t.id === current}
               data-testid="take-row"
             >
-              <td className={td}>{dateText(t.createdAt)}</td>
+              <td className={td}>
+                {dateText(t.createdAt)}
+                {t.fromFile && <span className="ml-1 rounded bg-neutral-200 px-1 text-[10px] text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300">ファイル</span>}
+              </td>
               <td className={td}>{durText(t.durationSec)}</td>
               <td className={`${td} font-semibold`}>{t.score}</td>
               <td className={td}>{fmt(t.medianHz, 0, 'Hz')}</td>
@@ -306,15 +330,38 @@ function TakeReport({ repo, meta, prevId, onDeleted }: { repo: TakeRepository; m
           ) : (
             <p className="text-xs text-neutral-500">音声は保存されていません（分析結果のみ）。</p>
           )}
-          <div className="flex flex-wrap gap-2">
+          <p className="text-xs text-neutral-500">
+            {sourceText(take)}・文の区間は{timelineText(r)}もの
+          </p>
+          <div className="flex flex-col gap-1.5 rounded-md bg-neutral-50 p-2 dark:bg-neutral-800/60" data-testid="text-export">
+            <span className="text-xs font-semibold text-neutral-600 dark:text-neutral-300">文字データで書き出す（音声は含みません）</span>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="primary" onClick={() => downloadFile(`${base}_report.txt`, takeReportText(take), 'text/plain')} data-testid="export-take-text">
+                分析レポート（テキスト）
+              </Button>
+              <Button onClick={() => downloadBinary(`${base}_text.zip`, textBundle(take), 'application/zip')} data-testid="export-take-zip">
+                文字データ一式（ZIP）
+              </Button>
+              {take.transcript?.text && (
+                <Button onClick={() => downloadFile(`${base}_transcript.txt`, transcriptText(take), 'text/plain')} data-testid="export-transcript">
+                  文字起こし（テキスト）
+                </Button>
+              )}
+              <Button onClick={() => downloadFile(`${base}_sentences.csv`, sentencesCsv(r), 'text/csv')}>文ごとの記録（CSV）</Button>
+              <Button onClick={() => downloadFile(`${base}_frames.csv`, framesCsv(r), 'text/csv')}>10ms ごとの記録（CSV）</Button>
+              <Button onClick={() => downloadFile(`${base}_segments.csv`, segmentsCsv(r), 'text/csv')}>発話区間と間（CSV）</Button>
+              <Button onClick={() => downloadFile(`${base}.json`, JSON.stringify(take, null, 2))} data-testid="export-take-json">
+                すべての値（JSON）
+              </Button>
+            </div>
+            <span className="text-[11px] text-neutral-500">ZIP には report.txt・transcript.txt・sentences.csv・frames.csv・segments.csv・analysis.json が入ります。CSV は Excel でそのまま開けます（UTF-8 BOM 付き）。</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             {wavRef.current && (
-              <Button onClick={() => downloadBinary(`${base}.wav`, wavRef.current!, 'audio/wav')}>音声（WAV）</Button>
+              <Button variant="ghost" onClick={() => downloadBinary(`${base}.wav`, wavRef.current!, 'audio/wav')}>
+                音声ファイル（WAV）
+              </Button>
             )}
-            <Button onClick={() => downloadFile(`${base}.json`, JSON.stringify(take, null, 2))} data-testid="export-take-json">
-              分析結果（JSON）
-            </Button>
-            <Button onClick={() => downloadFile(`${base}_frames.csv`, framesCsv(r), 'text/csv')}>10ms ごとの記録（CSV）</Button>
-            <Button onClick={() => downloadFile(`${base}_sentences.csv`, sentencesCsv(r), 'text/csv')}>文ごとの記録（CSV）</Button>
             <Button
               variant="danger"
               className="ml-auto"
@@ -495,7 +542,10 @@ function SentenceTable({ r }: { r: VoiceReport }) {
         </table>
       </div>
       <p className="mt-2 text-xs text-neutral-500">
-        区間は、文字を表示した時刻に「表示から声が出るまで」の遅れを加えたものです。語尾の高さは文の最後 0.3 秒の高さと文全体の差（半音、↓ は下がる）、語尾の音量は文の最後の 4 分の 1 の音量の下がり幅です。
+        {r.timeline === 'estimated'
+          ? '区間は、表示の記録がないため、発話区間と原稿のモーラ数から推定したものです（文の境目は近くの間に合わせています）。'
+          : '区間は、文字を表示した時刻に「表示から声が出るまで」の遅れを加えたものです。'}
+        語尾の高さは文の最後 0.3 秒の高さと文全体の差（半音、↓ は下がる）、語尾の音量は文の最後の 4 分の 1 の音量の下がり幅です。
       </p>
     </Section>
   );
@@ -548,7 +598,9 @@ function TranscriptView({ take }: { take: Take }) {
             </details>
           )}
           <p className="text-xs text-neutral-500">
-            文字起こし：{tr.mode === 'local' ? '端末内の音声認識' : 'ブラウザの音声認識サービス'}。認識結果は機械による推定で、言い間違いと認識の誤りの両方を含みます。
+            {tr.mode === 'file'
+              ? '文字起こし：録音ファイルと一緒に読み込んだテキスト。'
+              : `文字起こし：${tr.mode === 'local' ? '端末内の音声認識' : 'ブラウザの音声認識サービス'}。認識結果は機械による推定で、言い間違いと認識の誤りの両方を含みます。`}
           </p>
         </div>
       ) : (
@@ -593,28 +645,7 @@ function RecorderConditions({ take }: { take: Take }) {
   );
 }
 
-function framesCsv(r: VoiceReport): string {
-  const f = r.frames;
-  const lines = ['time_s,rms_dbfs,f0_hz,spectral_centroid_hz,speech'];
-  for (let i = 0; i < f.db.length; i++) {
-    lines.push(`${(f.t0 + i * f.hop).toFixed(3)},${f.db[i]},${f.f0[i] || ''},${f.centroid[i] || ''},${f.speech[i]}`);
-  }
-  return lines.join('\n') + '\n';
-}
-
-function sentencesCsv(r: VoiceReport): string {
-  const esc = (s: string) => `"${s.replace(/"/g, '""')}"`;
-  const head = 'index,text,start_s,end_s,morae,speech_s,pause_s,mora_per_s,f0_median_hz,f0_range_st,ending_st,level_dbfs,ending_drop_db,centroid_hz';
-  const rows = r.sentences.map((s) =>
-    [s.index, esc(s.text), s.start, s.end, s.morae, s.speechSec, s.pauseSec, s.moraPerSec, s.f0MedianHz, s.f0RangeSt, s.endingSt, s.levelDb, s.endingDropDb, s.centroidHz]
-      .map((v) => (v === null ? '' : String(v)))
-      .join(','),
-  );
-  // Excel で文字化けしないよう BOM を付ける
-  return '﻿' + [head, ...rows].join('\n') + '\n';
-}
-
-function downloadBinary(name: string, data: ArrayBuffer, type: string) {
+function downloadBinary(name: string, data: ArrayBuffer | Uint8Array, type: string) {
   const url = URL.createObjectURL(new Blob([data], { type }));
   const a = document.createElement('a');
   a.href = url;

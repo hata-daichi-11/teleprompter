@@ -11,7 +11,8 @@ export interface RawTake {
   /** 表示の記録（録音の先頭からの秒数） */
   events: DisplayEvent[];
   info: RecorderInfo | null;
-  transcribeMode: TranscribeMode;
+  /** 'file' は録音ファイルと一緒に読み込んだ文字起こし */
+  transcribeMode: TranscribeMode | 'file';
   transcript: TranscriptSegment[];
   transcriptError: string | null;
   /** 再生速度（録音中に変えた場合は最後の値） */

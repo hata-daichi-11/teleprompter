@@ -22,7 +22,10 @@ import { setBeforeUpdate, setUpdateBlocked } from './pwa';
 import { DiagnosticsPanel } from './ui/DiagnosticsPanel';
 import { RecordingSession, type RawTake } from './audio/session';
 import { recordingSupported } from './audio/recorder';
-import { buildTake } from './audio/takeBuilder';
+import { buildTake, type BuildOptions } from './audio/takeBuilder';
+import { decodeAudioFile } from './audio/importAudio';
+import { parseTranscriptFile } from './audio/transcript';
+import type { ImportRequest } from './ui/ImportSection';
 import { TakeRepository, type TakeMeta } from './storage/takes';
 import { RecordingsTab } from './ui/RecordingsTab';
 import type { RecordingSettings } from './core/types';
@@ -273,22 +276,23 @@ export default function App() {
 
   // ---- 録音の分析と保存 ----
   const latest = useRef({ doc, infos: analysis.infos, result: null as ReturnType<typeof computeTiming> | null, settings });
-  const onTake = useCallback(
-    async (raw: RawTake) => {
+  const processTake = useCallback(
+    async (raw: RawTake | (() => Promise<RawTake>), opts: Omit<BuildOptions, 'saveAudio'> & { saveAudio?: boolean } = {}) => {
       const { doc: d, infos: inf, result: res, settings: st } = latest.current;
       const repo = takeRepoRef.current;
       if (!d || !res || !repo) return;
       setProcessing(0);
       try {
+        const rawTake = typeof raw === 'function' ? await raw() : raw;
         const { take, wav } = await buildTake(
-          raw,
+          rawTake,
           { scriptId: d.id, scriptTitle: d.title, text: d.text, infos: inf, timing: res, maxChars: st.display.maxChars },
           {
             analyze: async (text) => (await service.analyze(text)).chars,
             onProgress: (r) => setProcessing(r),
             yieldFn: () => new Promise((r) => setTimeout(r, 0)),
           },
-          st.recording.saveAudio,
+          { ...opts, saveAudio: opts.saveAudio ?? st.recording.saveAudio },
         );
         const ok = await repo.save(take, wav);
         setSelectedTake(take.id);
@@ -304,6 +308,34 @@ export default function App() {
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [service, refreshTakes],
+  );
+  const onTake = useCallback((raw: RawTake) => processTake(raw), [processTake]);
+
+  /** 録音ファイルを読み込んで分析する */
+  const onImport = useCallback(
+    (req: ImportRequest) => {
+      diag('info', 'record', `録音ファイルを読み込み（${req.file.name}, ${req.file.size} バイト）`);
+      const parsed = req.transcript.trim() ? parseTranscriptFile(req.transcript) : null;
+      void processTake(
+        async () => {
+          const { samples, sampleRate, channels } = await decodeAudioFile(req.file);
+          return {
+            // ファイルの更新日時を録音日時とみなす
+            startedAt: req.file.lastModified > 0 ? req.file.lastModified : Date.now(),
+            samples,
+            sampleRate,
+            events: [],
+            info: { sampleRate, method: 'file', deviceLabel: `${req.file.name}（${channels} ch → モノラル）` },
+            transcribeMode: 'off',
+            transcript: parsed?.segments ?? [],
+            transcriptError: null,
+            rate: 1,
+          };
+        },
+        { source: { kind: 'file', name: req.file.name, size: req.file.size }, useScript: req.useScript, saveAudio: req.saveAudio },
+      );
+    },
+    [processTake],
   );
 
   const startPlay = async (from: number | null) => {
@@ -587,6 +619,9 @@ export default function App() {
             canRecord={canRecord}
             onPlay={() => void startPlay(null)}
             canPlay={result.displayedCount > 0}
+            onImport={onImport}
+            scriptTitle={doc.title}
+            busy={processing !== null}
           />
         )}
         {tab === 'settings' && <DiagnosticsPanel storageKind={storageKind} dictStatus={dictStatus} />}

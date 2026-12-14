@@ -213,6 +213,58 @@ async function main() {
     await page.waitForFunction(() => document.querySelectorAll('[data-testid=take-row]').length === 1, null, { timeout: 5000 });
     check('録音を削除できる', true);
 
+    // ---- 文字データでの書き出し ----
+    {
+      const [d1] = await Promise.all([page.waitForEvent('download'), page.click('[data-testid=export-take-text]')]);
+      const txt = fs.readFileSync(await d1.path(), 'utf8');
+      if (!/声の高さ（中央値）：[\d.]+ Hz/.test(txt)) console.log(txt.slice(0, 800));
+      check('分析レポートをテキストで書き出せる', /声の高さ（中央値）：[\d.]+ Hz/.test(txt) && txt.includes('文ごとの記録'), txt.split('\n')[0]);
+      const [d2] = await Promise.all([page.waitForEvent('download'), page.click('[data-testid=export-take-zip]')]);
+      const zip = fs.readFileSync(await d2.path());
+      const names = ['report.txt', 'sentences.csv', 'frames.csv', 'segments.csv', 'analysis.json'];
+      check('文字データ一式を ZIP で書き出せる（音声なし）', zip.subarray(0, 2).toString() === 'PK' && names.every((n) => zip.includes(Buffer.from(n))) && !zip.includes(Buffer.from('.wav')), `${zip.length} バイト`);
+      const [d3] = await Promise.all([page.waitForEvent('download'), page.click('[data-testid=export-takes-csv]')]);
+      const csv = fs.readFileSync(await d3.path(), 'utf8');
+      check('録音の一覧を CSV で書き出せる', csv.startsWith('\ufeffrecorded_at,') && csv.trim().split('\n').length === 2, d3.suggestedFilename());
+    }
+
+    // ---- 録音ファイルを読み込んで分析 ----
+    {
+      const before = await page.locator('[data-testid=take-row]').count();
+      await page.setInputFiles('[data-testid=import-file]', wav);
+      check('録音ファイルを選べる', (await page.locator('[data-testid=import-file-name]').innerText()).includes('voice.wav'));
+      await page.fill('[data-testid=import-transcript]', '1\n00:00:01,500 --> 00:00:03,700\n私は大学院で研究に取り組んできました。\n\n2\n00:00:04,000 --> 00:00:06,000\nこの経験を御社で活かしたいと考えています。\n');
+      await page.click('[data-testid=import-analyze]');
+      await page.waitForFunction((n) => document.querySelectorAll('[data-testid=take-row]').length === n + 1, before, { timeout: 30000 });
+      await page.waitForSelector('[data-testid=take-processing]', { state: 'detached', timeout: 30000 });
+      await page.waitForFunction(() => document.querySelector('[data-testid=take-report]')?.textContent.includes('読み込んだ録音ファイル'), null, { timeout: 10000 });
+      const rep = await page.locator('[data-testid=take-report]').innerText();
+      const hz2 = Number(/声の高さ（中央値）\s*([\d.]+) Hz/.exec(rep)?.[1]);
+      check(`読み込んだ録音の声の高さを測る（${F0}Hz 付近）`, Math.abs(hz2 - F0) < F0 * 0.1, `${hz2} Hz`);
+      check('読み込んだ録音は文の区間を推定する', rep.includes('発話区間とモーラ数から推定') && (await page.locator('[data-testid=sentence-table] tbody tr').count()) === 2);
+      const acc = /原稿との一致率（読み仮名で照合）：\s*([\d.]+)%/.exec(rep);
+      if (!acc || Number(acc[1]) !== 100) {
+        const [dj] = await Promise.all([page.waitForEvent('download'), page.click('[data-testid=export-take-json]')]);
+        const tj = JSON.parse(fs.readFileSync(await dj.path(), 'utf8'));
+        console.log('REF', tj.transcript.refReading, '\nHYP', tj.transcript.hypReading, '\nTXT', tj.transcript.text);
+      }
+      check('読み込んだ文字起こし（字幕形式）を原稿と照合する', acc && Number(acc[1]) === 100, acc?.[0]);
+      check('一覧にファイルの印が付く', (await page.locator('[data-testid=take-row]', { hasText: 'ファイル' }).count()) === 1);
+      const dur2 = await page.locator('[data-testid=take-audio]').evaluate(
+        (a) => new Promise((res) => (a.readyState >= 1 ? res(a.duration) : a.addEventListener('loadedmetadata', () => res(a.duration)))),
+      );
+      check('読み込んだ録音の音声も保存・再生できる', Math.abs(dur2 - 13.52) < 0.1, `${dur2.toFixed(2)} 秒`);
+      await page.screenshot({ path: path.join(shotDir, 'record-import.png'), fullPage: true });
+
+      // 読み込めない形式
+      const bad = path.join(path.dirname(wav), 'bad.mp3');
+      fs.writeFileSync(bad, 'not audio');
+      await page.setInputFiles('[data-testid=import-file]', bad);
+      await page.click('[data-testid=import-analyze]');
+      await page.waitForFunction(() => [...document.querySelectorAll('[role=status]')].some((e) => e.textContent.includes('読み込めません')), null, { timeout: 10000 });
+      check('読み込めないファイルはエラーを表示する', (await page.locator('[data-testid=take-row]').count()) === before + 1);
+    }
+
     check('ページエラーなし', errors.length === 0, errors.join(' | '));
     await browser.close();
   } finally {
