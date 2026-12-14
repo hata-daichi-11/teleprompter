@@ -6,7 +6,9 @@ import type { CharInfo, DisplaySettings, TimeMode, TimingSettings } from '../cor
 import { fullscreenSupported, toggleFullscreen, useScrollLock, useWakeLock } from './hooks';
 import { acquireKeepAwake, type KeepAwakeMethod } from './keepAwake';
 import { diag, errorText, setDiagState } from '../diagnostics';
-import { IconBack, IconEdit, IconFullscreen, IconMove, IconPause, IconPlay, IconRestart, IconStop } from './icons';
+import { IconBack, IconEdit, IconFullscreen, IconMic, IconMove, IconPause, IconPlay, IconRestart, IconStop } from './icons';
+import { RecordingSession, type RawTake } from '../audio/session';
+import type { TranscribeMode } from '../audio/speech';
 import { TIME_BOTTOM_OFFSET, charBoxStyle, positionBounds, timeBoxStyle } from './stageStyle';
 
 /** これ以上フレームが空いたら正確な再生が保証できないとみなして一時停止 */
@@ -29,6 +31,15 @@ export interface PlayerProps {
   onExit: () => void;
   onDisplayChange: (patch: Partial<DisplaySettings>) => void;
   onRateChange: (rate: number) => void;
+  /** 再生開始と同時に録音を始めたセッション（編集画面の再生ボタンの操作の中で作ったもの） */
+  session?: RecordingSession | null;
+  /** 録音機能を使えるか */
+  recordingAvailable?: boolean;
+  /** 先頭からの再生（最初から・停止後の再生）のたびに録音する */
+  recordOnPlay?: boolean;
+  transcribe?: TranscribeMode;
+  /** 録音を 1 回分終えたとき */
+  onTake?: (raw: RawTake) => void;
 }
 
 export function PlayerScreen(props: PlayerProps) {
@@ -107,6 +118,67 @@ export function PlayerScreen(props: PlayerProps) {
   }, [awakeMethod]);
   useScrollLock(true);
 
+  // ---- 録音 ----
+  const sessionRef = useRef<RecordingSession | null>(null);
+  const [rec, setRec] = useState<'off' | 'starting' | 'on'>('off');
+  const recTimeRef = useRef<HTMLSpanElement>(null);
+  const recLevelRef = useRef<HTMLDivElement>(null);
+  const onTakeRef = useRef(props.onTake);
+  onTakeRef.current = props.onTake;
+  const endSession = useCallback(async () => {
+    const s = sessionRef.current;
+    if (!s) return;
+    sessionRef.current = null;
+    setRec('off');
+    const err = s.transcriptError;
+    const raw = await s.finish();
+    if (err) diag('warn', 'speech', err);
+    if (raw) onTakeRef.current?.(raw);
+  }, []);
+  const endSessionRef = useRef(endSession);
+  endSessionRef.current = endSession;
+  /** 録音を始める（ユーザー操作の中で作ったセッションを渡す） */
+  const beginSession = useCallback(
+    (s: RecordingSession) => {
+      sessionRef.current = s;
+      s.rate = engine.rate;
+      setRec('starting');
+      s.recorder.onFull = () => {
+        void endSessionRef.current();
+        setNotice('録音が上限の長さに達したため、録音を終了しました');
+      };
+      void s.start().then(() => {
+        if (sessionRef.current !== s) return;
+        if (s.state === 'error') {
+          sessionRef.current = null;
+          setRec('off');
+          setNotice(s.error);
+          return;
+        }
+        setRec('on');
+        if (s.transcriptError) setNotice(s.transcriptError);
+      });
+    },
+    [engine],
+  );
+  const newSession = useCallback(() => new RecordingSession(props.transcribe ?? 'off'), [props.transcribe]);
+  // 画面を離れたら録音を終える（開発時の StrictMode の再マウントでは終えない）
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      setTimeout(() => {
+        if (!mounted.current) void endSessionRef.current();
+      }, 0);
+    };
+  }, []);
+  const initialSession = useRef(props.session ?? null);
+  useEffect(() => {
+    const s = initialSession.current;
+    if (s && !sessionRef.current && s.state === 'starting') beginSession(s);
+  }, [beginSession]);
+
   const controlsVisibleRef = useRef(true);
   const revealedAt = useRef(0);
   const poke = useCallback(() => {
@@ -182,6 +254,22 @@ export function PlayerScreen(props: PlayerProps) {
         lastProgress = prog;
       }
       if (stageRef.current) stageRef.current.dataset.position = snap.position.toFixed(1);
+      const sess = sessionRef.current;
+      if (sess) {
+        // 再生中に表示している文字だけを記録する（一時停止中・カウントダウン中は無表示とみなす）
+        sess.mark(snap.state === 'playing' ? snap.char : -1, now);
+        if (recTimeRef.current) {
+          const e = Math.floor(sess.recorder.elapsedSec);
+          const t = `${Math.floor(e / 60)}:${String(e % 60).padStart(2, '0')}`;
+          if (recTimeRef.current.textContent !== t) recTimeRef.current.textContent = t;
+        }
+        if (recLevelRef.current) {
+          // −60〜0 dBFS をバーの長さに
+          const w = Math.max(0, Math.min(1, (sess.recorder.level + 60) / 60));
+          recLevelRef.current.style.transform = `scaleX(${w.toFixed(3)})`;
+        }
+        if (snap.state === 'finished') void endSessionRef.current();
+      }
       if (snap.state !== lastState) {
         diag('info', 'player', `状態: ${lastState ?? '—'} → ${snap.state}（位置 ${Math.round(snap.position)} ms / ${Math.round(snap.totalMs)} ms）`);
         setDiagState('再生エンジン', `${snap.state}（位置 ${Math.round(snap.position)} / ${Math.round(snap.totalMs)} ms, 速度 ${snap.rate}x）`);
@@ -215,11 +303,14 @@ export function PlayerScreen(props: PlayerProps) {
     const now = performance.now();
     setNotice(null);
     if (engine.state === 'paused') engine.resume(now, ts.countdownOnResume);
-    else if (engine.state === 'idle' || engine.state === 'finished') engine.start(now, 0, true);
+    else if (engine.state === 'idle' || engine.state === 'finished') {
+      engine.start(now, 0, true);
+      if (props.recordOnPlay && props.recordingAvailable && !sessionRef.current) beginSession(newSession());
+    }
     setAdjusting(false);
     retryAwake();
     poke();
-  }, [engine, ts.countdownOnResume, poke, retryAwake]);
+  }, [engine, ts.countdownOnResume, poke, retryAwake, props.recordOnPlay, props.recordingAvailable, beginSession, newSession]);
 
   const pause = useCallback(() => {
     engine.pause(performance.now());
@@ -235,16 +326,28 @@ export function PlayerScreen(props: PlayerProps) {
   const stop = useCallback(() => {
     engine.stop();
     setNotice(null);
+    void endSession();
     poke();
-  }, [engine, poke]);
+  }, [engine, poke, endSession]);
 
   const restart = useCallback(() => {
     setNotice(null);
+    // 録音中なら、ここまでを 1 回分として保存し、新しい録音を始める
+    const wasRecording = !!sessionRef.current;
+    void endSession();
     engine.start(performance.now(), 0, true);
+    if (props.recordingAvailable && (wasRecording || props.recordOnPlay)) beginSession(newSession());
     setAdjusting(false);
     retryAwake();
     poke();
-  }, [engine, poke, retryAwake]);
+  }, [engine, poke, retryAwake, endSession, beginSession, newSession, props.recordingAvailable, props.recordOnPlay]);
+
+  const toggleRecording = useCallback(() => {
+    diag('info', 'ui', `録音ボタン（${sessionRef.current ? '終了' : '開始'}）`);
+    if (sessionRef.current) void endSession();
+    else beginSession(newSession());
+    poke();
+  }, [endSession, beginSession, newSession, poke]);
 
   const back = useCallback(() => {
     const now = performance.now();
@@ -262,6 +365,7 @@ export function PlayerScreen(props: PlayerProps) {
       const idx = RATES.findIndex((r) => r >= rate - 1e-9);
       const next = RATES[Math.min(RATES.length - 1, Math.max(0, (idx < 0 ? RATES.length - 1 : idx) + dir))];
       engine.setRate(performance.now(), next);
+      if (sessionRef.current) sessionRef.current.rate = next;
       setRate(next);
       props.onRateChange(next);
       poke();
@@ -345,7 +449,7 @@ export function PlayerScreen(props: PlayerProps) {
 
   const boxStyle = charBoxStyle(display, 1, stageWidth);
   const btn =
-    'inline-flex h-12 min-w-[48px] items-center justify-center gap-1 rounded-full bg-white/10 px-3 text-sm font-medium text-white backdrop-blur active:bg-white/25 hover:bg-white/20';
+    'inline-flex h-12 min-w-[48px] items-center justify-center gap-1 rounded-full bg-white/10 px-3 text-sm max-[359px]:min-w-[40px] max-[359px]:px-2 font-medium text-white backdrop-blur active:bg-white/25 hover:bg-white/20';
 
   return (
     <div
@@ -386,6 +490,22 @@ export function PlayerScreen(props: PlayerProps) {
               <div ref={progressRef} className="h-full" style={{ width: '0%', background: display.color }} />
             </div>
           )}
+        </div>
+      )}
+
+      {rec !== 'off' && (
+        <div
+          className="pointer-events-none absolute left-[calc(env(safe-area-inset-left,0px)+12px)] top-[calc(env(safe-area-inset-top,0px)+12px)] flex items-center gap-2 rounded-full bg-black/50 px-2.5 py-1 text-xs font-semibold text-white"
+          style={{ opacity: controlsVisible ? 1 : 0.6 }}
+          data-testid="rec-indicator"
+          data-rec={rec}
+        >
+          <span className={`h-2.5 w-2.5 rounded-full ${rec === 'on' ? 'animate-pulse bg-red-500' : 'bg-neutral-400'}`} />
+          <span>{rec === 'on' ? '録音中' : 'マイク準備中'}</span>
+          <span ref={recTimeRef} className="tabular-nums">0:00</span>
+          <span className="h-1.5 w-12 overflow-hidden rounded-full bg-white/20" aria-hidden>
+            <span ref={recLevelRef} className="block h-full w-full origin-left bg-emerald-400" style={{ transform: 'scaleX(0)' }} />
+          </span>
         </div>
       )}
 
@@ -462,6 +582,19 @@ export function PlayerScreen(props: PlayerProps) {
               ＋
             </button>
           </div>
+          {props.recordingAvailable && (
+            <button
+              className={`${btn} ${rec !== 'off' ? 'bg-red-600/80 hover:bg-red-600' : ''}`}
+              onClick={toggleRecording}
+              aria-pressed={rec !== 'off'}
+              aria-label={rec !== 'off' ? '録音を終了' : '録音を開始'}
+              title={rec !== 'off' ? '録音を終了して分析' : '録音を開始'}
+              data-testid="rec-toggle"
+            >
+              <IconMic />
+              <span className="hidden sm:inline">{rec !== 'off' ? '録音終了' : '録音'}</span>
+            </button>
+          )}
           <button
             className={`${btn} ${adjusting ? 'bg-sky-500/70' : ''}`}
             onClick={() => {

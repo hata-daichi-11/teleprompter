@@ -17,9 +17,12 @@ export interface ScriptMeta {
 export function normalizeSettings(s: Partial<Settings> | undefined): Settings {
   const display = { ...DEFAULT_SETTINGS.display, ...(s?.display ?? {}) };
   if (![1, 2, 3].includes(display.maxChars)) display.maxChars = 1;
+  const recording = { ...DEFAULT_SETTINGS.recording, ...(s?.recording ?? {}) };
+  if (!['off', 'local', 'cloud'].includes(recording.transcribe)) recording.transcribe = 'local';
   return {
     timing: { ...DEFAULT_SETTINGS.timing, ...(s?.timing ?? {}) },
     display,
+    recording,
   };
 }
 

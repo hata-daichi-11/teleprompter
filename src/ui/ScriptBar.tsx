@@ -17,6 +17,8 @@ export function ScriptBar({
   onExportAll,
   onPlay,
   canPlay,
+  recordOnPlay,
+  onRecordOnPlay,
 }: {
   doc: ScriptDoc;
   metas: ScriptMeta[];
@@ -30,6 +32,9 @@ export function ScriptBar({
   onExportAll: () => void;
   onPlay: () => void;
   canPlay: boolean;
+  /** 再生と同時に録音する（undefined なら録音に非対応のため表示しない） */
+  recordOnPlay?: boolean;
+  onRecordOnPlay?: (v: boolean) => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDetailsElement>(null);
@@ -83,6 +88,19 @@ export function ScriptBar({
           e.target.value = '';
         }}
       />
+      {recordOnPlay !== undefined && (
+        <button
+          type="button"
+          className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-md border px-3 text-sm font-medium ${recordOnPlay ? 'border-red-400 bg-red-50 text-red-700 dark:border-red-700 dark:bg-red-950 dark:text-red-200' : 'border-neutral-300 bg-white text-neutral-700 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-200'}`}
+          aria-pressed={recordOnPlay}
+          onClick={() => onRecordOnPlay?.(!recordOnPlay)}
+          title="再生と同時にマイクで録音し、声を分析します"
+          data-testid="record-on-play"
+        >
+          <span className={`h-2.5 w-2.5 rounded-full ${recordOnPlay ? 'bg-red-500' : 'border border-neutral-400'}`} aria-hidden />
+          録音{recordOnPlay ? 'あり' : 'なし'}
+        </button>
+      )}
       <Button variant="primary" className="px-5 text-base" onClick={onPlay} disabled={!canPlay} data-testid="play-button">
         <IconPlay /> 再生
       </Button>

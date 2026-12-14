@@ -122,9 +122,23 @@ export interface DisplaySettings {
   letterSpacing: number;
 }
 
+/** 録音・音声分析の設定 */
+export interface RecordingSettings {
+  /** 再生と同時に録音する */
+  recordOnPlay: boolean;
+  /**
+   * 文字起こし：'off' しない / 'local' 端末内の音声認識だけを使う /
+   * 'cloud' ブラウザの音声認識サービス（外部に音声が送られる場合がある）も使う
+   */
+  transcribe: 'off' | 'local' | 'cloud';
+  /** 録音した音声を保存する（分析結果は常に保存） */
+  saveAudio: boolean;
+}
+
 export interface Settings {
   timing: TimingSettings;
   display: DisplaySettings;
+  recording: RecordingSettings;
 }
 
 export interface ScriptDoc {

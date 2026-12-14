@@ -20,8 +20,14 @@ import { useDebouncedEffect } from './ui/hooks';
 import { diag, errorText, setDiagState } from './diagnostics';
 import { setBeforeUpdate, setUpdateBlocked } from './pwa';
 import { DiagnosticsPanel } from './ui/DiagnosticsPanel';
+import { RecordingSession, type RawTake } from './audio/session';
+import { recordingSupported } from './audio/recorder';
+import { buildTake } from './audio/takeBuilder';
+import { TakeRepository, type TakeMeta } from './storage/takes';
+import { RecordingsTab } from './ui/RecordingsTab';
+import type { RecordingSettings } from './core/types';
 
-type Tab = 'text' | 'timing' | 'settings';
+type Tab = 'text' | 'timing' | 'settings' | 'record';
 type Patch = { [K in keyof CharOverride]?: CharOverride[K] | undefined };
 
 let serviceSingleton: ReadingService | null = null;
@@ -33,6 +39,12 @@ function getService(): ReadingService {
 export default function App() {
   const service = getService();
   const repoRef = useRef<Repository | null>(null);
+  const takeRepoRef = useRef<TakeRepository | null>(null);
+  const [takes, setTakes] = useState<TakeMeta[]>([]);
+  const [selectedTake, setSelectedTake] = useState<string | null>(null);
+  const [processing, setProcessing] = useState<number | null>(null);
+  const sessionForPlay = useRef<RecordingSession | null>(null);
+  const canRecord = useMemo(() => recordingSupported(), []);
   const [loaded, setLoaded] = useState(false);
   const [storageKind, setStorageKind] = useState<string>('');
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -57,6 +69,7 @@ export default function App() {
           });
       const repo = new Repository(kv);
       repoRef.current = repo;
+      takeRepoRef.current = new TakeRepository(kv, kind === 'indexeddb');
       const s = await repo.getSettings();
       let list = await repo.listScripts();
       let current: ScriptDoc | undefined;
@@ -90,6 +103,19 @@ export default function App() {
   }, []);
 
   useEffect(() => service.subscribe((s) => setDictStatus(s)), [service]);
+
+  const docId = doc?.id;
+  const refreshTakes = useCallback(async () => {
+    if (!takeRepoRef.current || !docId) return;
+    try {
+      setTakes(await takeRepoRef.current.list(docId));
+    } catch (e) {
+      diag('error', 'record', `録音の一覧を読み込めません: ${errorText(e)}`);
+    }
+  }, [docId]);
+  useEffect(() => {
+    void refreshTakes();
+  }, [refreshTakes, loaded]);
 
   // ---- 読み仮名の解析（入力が落ち着いてから Worker で実行） ----
   const latestText = useRef('');
@@ -243,10 +269,55 @@ export default function App() {
 
   const setTiming = (p: Partial<TimingSettings>) => setSettings((s) => ({ ...s, timing: { ...s.timing, ...p } }));
   const setDisplay = useCallback((p: Partial<DisplaySettings>) => setSettings((s) => ({ ...s, display: { ...s.display, ...p } })), []);
+  const setRecording = useCallback((p: Partial<RecordingSettings>) => setSettings((s) => ({ ...s, recording: { ...s.recording, ...p } })), []);
+
+  // ---- 録音の分析と保存 ----
+  const latest = useRef({ doc, infos: analysis.infos, result: null as ReturnType<typeof computeTiming> | null, settings });
+  const onTake = useCallback(
+    async (raw: RawTake) => {
+      const { doc: d, infos: inf, result: res, settings: st } = latest.current;
+      const repo = takeRepoRef.current;
+      if (!d || !res || !repo) return;
+      setProcessing(0);
+      try {
+        const { take, wav } = await buildTake(
+          raw,
+          { scriptId: d.id, scriptTitle: d.title, text: d.text, infos: inf, timing: res, maxChars: st.display.maxChars },
+          {
+            analyze: async (text) => (await service.analyze(text)).chars,
+            onProgress: (r) => setProcessing(r),
+            yieldFn: () => new Promise((r) => setTimeout(r, 0)),
+          },
+          st.recording.saveAudio,
+        );
+        const ok = await repo.save(take, wav);
+        setSelectedTake(take.id);
+        await refreshTakes();
+        diag('info', 'record', `録音を保存（${take.report.durationSec} 秒、聞き取りやすさ ${take.report.intelligibility.score}）`);
+        showToast(ok ? '録音を分析して保存しました（録音タブ）' : '分析結果を保存しました（この保存先では音声は保存できません）');
+      } catch (e) {
+        diag('error', 'record', `録音の分析・保存に失敗: ${errorText(e)}`);
+        showToast(`録音の分析・保存に失敗しました: ${errorText(e)}`);
+      } finally {
+        setProcessing(null);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [service, refreshTakes],
+  );
 
   const startPlay = async (from: number | null) => {
     if (!doc) return;
     diag('info', 'ui', `再生ボタン（${from === null ? '先頭から' : `${from} 文字目から`}）`);
+    // 録音の準備は、ボタン操作の中で（await の前に）行う必要がある（iPhone の音声の制約）
+    sessionForPlay.current = null;
+    if (settings.recording.recordOnPlay && canRecord) {
+      try {
+        sessionForPlay.current = new RecordingSession(settings.recording.transcribe);
+      } catch (e) {
+        diag('warn', 'record', `録音を準備できません: ${errorText(e)}`);
+      }
+    }
     try {
       if (analysis.text !== doc.text) {
         // 解析結果が原稿に追いついていない場合だけ待つ。Worker が忙しくても最大 1.5 秒で打ち切り、
@@ -304,6 +375,7 @@ export default function App() {
     if (!doc || !confirm(`「${doc.title}」を削除しますか？この操作は取り消せません。`)) return;
     dirty.current = false;
     await repoRef.current!.deleteScript(doc.id);
+    await takeRepoRef.current?.deleteForScript(doc.id).catch((e) => diag('warn', 'record', `録音の削除に失敗: ${errorText(e)}`));
     const list = await repoRef.current!.listScripts();
     setMetas(list);
     if (list.length) await selectScript(list[0].id);
@@ -348,6 +420,8 @@ export default function App() {
     downloadFile(`ichimoji-prompter-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(buildExport(docs, settings), null, 2));
   };
 
+  latest.current = { doc, infos, result, settings };
+
   if (!loaded || !doc) {
     return <div className="flex min-h-screen items-center justify-center text-neutral-500">読み込み中…</div>;
   }
@@ -362,7 +436,18 @@ export default function App() {
         targetMs={doc.targetMs}
         mode={doc.mode}
         startChar={playFrom}
-        onExit={() => setScreen('edit')}
+        onExit={() => {
+          setScreen('edit');
+          sessionForPlay.current = null;
+        }}
+        session={sessionForPlay.current}
+        recordingAvailable={canRecord}
+        recordOnPlay={settings.recording.recordOnPlay}
+        transcribe={settings.recording.transcribe}
+        onTake={(raw) => {
+          setTab('record');
+          void onTake(raw);
+        }}
         onDisplayChange={setDisplay}
         onRateChange={(r) => setTiming({ playbackRate: r })}
       />
@@ -414,6 +499,8 @@ export default function App() {
             onExportAll={() => void exportAll()}
             onPlay={() => void startPlay(null)}
             canPlay={result.displayedCount > 0}
+            recordOnPlay={canRecord ? settings.recording.recordOnPlay : undefined}
+            onRecordOnPlay={(v) => setRecording({ recordOnPlay: v })}
           />
         </div>
       </header>
@@ -440,8 +527,14 @@ export default function App() {
         <div className="flex gap-1 rounded-lg bg-neutral-200/70 p-1 dark:bg-neutral-900" role="tablist">
           {tabBtn('text', '原稿')}
           {tabBtn('timing', 'タイミング')}
+          {tabBtn('record', takes.length ? `録音 (${takes.length})` : '録音')}
           {tabBtn('settings', '設定')}
         </div>
+        {processing !== null && (
+          <div className="rounded-md bg-indigo-50 px-3 py-2 text-sm text-indigo-900 dark:bg-indigo-950 dark:text-indigo-100" role="status" data-testid="take-processing">
+            録音を分析しています… {Math.round(processing * 100)}%
+          </div>
+        )}
         {tab === 'text' && (
           <ManuscriptTab
             text={doc.text}
@@ -480,6 +573,20 @@ export default function App() {
             onDisplay={setDisplay}
             onDoc={(p) => updateDoc((d) => ({ ...d, ...p }))}
             onModeChange={onModeChange}
+          />
+        )}
+        {tab === 'record' && takeRepoRef.current && (
+          <RecordingsTab
+            repo={takeRepoRef.current}
+            takes={takes}
+            selected={selectedTake}
+            onSelect={setSelectedTake}
+            onChanged={() => void refreshTakes()}
+            recording={settings.recording}
+            onRecording={setRecording}
+            canRecord={canRecord}
+            onPlay={() => void startPlay(null)}
+            canPlay={result.displayedCount > 0}
           />
         )}
         {tab === 'settings' && <DiagnosticsPanel storageKind={storageKind} dictStatus={dictStatus} />}

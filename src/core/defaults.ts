@@ -1,4 +1,4 @@
-import type { DisplaySettings, ScriptDoc, Settings, TimingSettings } from './types';
+import type { DisplaySettings, RecordingSettings, ScriptDoc, Settings, TimingSettings } from './types';
 
 export const DEFAULT_TIMING: TimingSettings = {
   commaMs: 200,
@@ -42,9 +42,16 @@ export const DEFAULT_DISPLAY: DisplaySettings = {
   letterSpacing: 0,
 };
 
+export const DEFAULT_RECORDING: RecordingSettings = {
+  recordOnPlay: false,
+  transcribe: 'local',
+  saveAudio: true,
+};
+
 export const DEFAULT_SETTINGS: Settings = {
   timing: DEFAULT_TIMING,
   display: DEFAULT_DISPLAY,
+  recording: DEFAULT_RECORDING,
 };
 
 export const SAMPLE_TEXT = `私は大学院で有機合成の研究に取り組んできました。

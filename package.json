@@ -15,7 +15,8 @@
     "build:pages": "npm run build && npm run build:single && cp teleprompter.html dist/teleprompter.html",
     "e2e:single": "node e2e/run-single.cjs",
     "e2e:webkit": "node e2e/run-webkit.cjs",
-    "e2e:groups": "node e2e/run-groups.cjs"
+    "e2e:groups": "node e2e/run-groups.cjs",
+    "e2e:record": "node e2e/run-record.cjs"
   },
   "dependencies": {
     "fflate": "^0.8.2",
