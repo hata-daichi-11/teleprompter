@@ -3,7 +3,8 @@ import { makeId } from '../core/defaults';
 import type { TimingResult } from '../core/timing';
 import type { CharInfo } from '../core/types';
 import type { Take } from '../storage/takes';
-import { analyzeVoice, type DisplayUnit, type SentenceRef } from './analyzeVoice';
+import { analyzeVoice, type DisplayUnit, type FreeSpeech, type SentenceRef } from './analyzeVoice';
+import { countMorae } from '../core/text';
 import { resample } from './dsp';
 import type { RawTake } from './session';
 import { alignChars, compactAlign, normalizeForCompare } from './transcript';
@@ -54,6 +55,15 @@ export function readingText(chars: CharInfo[]): string {
   return chars.map((c) => (c.kind === 'speech' ? c.reading || c.ch : '')).join('');
 }
 
+/**
+ * 原稿どおりに読まず、自由に話した録音か。
+ * 文字起こしが原稿とほとんど合わない、または表示した原稿よりずっと長い場合
+ */
+export function isFreeSpeech(refLen: number, hypLen: number, accuracy: number): boolean {
+  if (hypLen < 20) return false;
+  return accuracy < 0.25 || (accuracy < 0.5 && hypLen > refLen * 1.5);
+}
+
 export interface BuildOptions {
   saveAudio: boolean;
   /** 録音の入手元（読み込んだファイルの場合） */
@@ -71,6 +81,7 @@ export async function buildTake(raw: RawTake, ctx: TakeContext, deps: TakeDeps, 
   // ---- 文字起こしと原稿の照合（読み仮名どうしで比べるので、漢字・数字の表記の違いに左右されない） ----
   let transcript: Take['transcript'] = null;
   let align = null;
+  let free: FreeSpeech | null = null;
   if (raw.transcribeMode !== 'off' || raw.transcript.length) {
     const text = raw.transcript.map((s) => s.text).join('');
     let refReading = '';
@@ -88,11 +99,27 @@ export async function buildTake(raw: RawTake, ctx: TakeContext, deps: TakeDeps, 
       align = alignChars([...refReading], [...hypReading]);
       diff = compactAlign(align.items);
     }
+    // 自由に話した録音（照合しない読み込み、または原稿と大きく違う場合）は、文字起こしから速さを求める
+    if (text && (!useScript || (align && isFreeSpeech([...refReading].length, [...hypReading].length, align.accuracy)))) {
+      const utterances: FreeSpeech['utterances'] = [];
+      for (const seg of raw.transcript) {
+        const r = seg.text.trim() ? normalizeForCompare(readingText(await deps.analyze(seg.text))).join('') : '';
+        utterances.push({ text: seg.text, end: seg.t, morae: countMorae(r) });
+      }
+      free = {
+        morae: utterances.reduce((n, u) => n + u.morae, 0),
+        chars: [...normalizeForCompare(text).join('')].length,
+        utterances,
+      };
+      if (!hypReading) hypReading = normalizeForCompare(readingText(await deps.analyze(text))).join('');
+      // 原稿と比べる意味がないため、一致率は出さない（照合結果は表示用に残す）
+      align = null;
+    }
     transcript = { mode: raw.transcribeMode === 'off' ? 'file' : raw.transcribeMode, segments: raw.transcript, text, error: raw.transcriptError, refReading, hypReading, diff };
   }
 
   const report = await analyzeVoice(
-    { samples: raw.samples, sampleRate: raw.sampleRate, events: raw.events, units, sentences, align, estimateTimeline: fromFile && useScript },
+    { samples: raw.samples, sampleRate: raw.sampleRate, events: raw.events, units, sentences, align, estimateTimeline: fromFile && useScript, free },
     { onProgress: deps.onProgress, yieldFn: deps.yieldFn },
   );
 

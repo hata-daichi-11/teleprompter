@@ -52,6 +52,19 @@ export interface AnalyzeInput {
    * 文の区間を発話区間とモーラ数から推定する
    */
   estimateTimeline?: boolean;
+  /**
+   * 原稿どおりではなく自由に話した録音（原稿と文字起こしが大きく違う場合など）。
+   * 速さは文字起こしのモーラ数から、発話ごとの区間は文字起こしの確定時刻から求める
+   */
+  free?: FreeSpeech | null;
+}
+
+export interface FreeSpeech {
+  /** 文字起こし全体のモーラ数・文字数 */
+  morae: number;
+  chars: number;
+  /** 文字起こしの区切り（end は確定した時刻。0 以下は不明） */
+  utterances: { text: string; end: number; morae: number }[];
 }
 
 export interface SentenceStat {
@@ -153,6 +166,10 @@ export interface VoiceReport {
     nucleiPerSec: number | null;
     /** 文字の表示から声が出るまでの遅れ（秒） */
     onsetLagSec: number | null;
+    /** 速さの数え方（script: 表示した原稿のモーラ数、transcript: 文字起こしのモーラ数） */
+    basis?: 'script' | 'transcript';
+    /** 表示した原稿に比べて声が明らかに多い（原稿どおりに読んでいない）ため、原稿から求めた速さが当てにならない */
+    scriptMismatch?: boolean;
   };
   transcript: {
     accuracy: number;
@@ -308,8 +325,10 @@ export async function analyzeVoice(input: AnalyzeInput, opts: AnalyzeOptions = {
   await yieldFn();
 
   // ---- 表示の記録から、原稿を読んだ区間・文ごとの区間を求める ----
-  const estimated = !!input.estimateTimeline && input.events.length === 0 && input.units.length > 0;
-  const events = estimated ? estimateEvents(input.units, segments) : input.events;
+  // 自由に話した録音では原稿の表示と声が対応しないため、録音全体を対象にする
+  const free = input.free ?? null;
+  const estimated = !free && !!input.estimateTimeline && input.events.length === 0 && input.units.length > 0;
+  const events = free ? [] : estimated ? estimateEvents(input.units, segments) : input.events;
   const timeline: VoiceReport['timeline'] = estimated ? 'estimated' : events.length ? 'display' : 'none';
   const unitByHead = new Map(input.units.map((u) => [u.head, u]));
   const intervals: { char: number; a: number; b: number }[] = [];
@@ -327,6 +346,10 @@ export async function analyzeVoice(input: AnalyzeInput, opts: AnalyzeOptions = {
       moraeRead += u.morae;
       charsRead += u.chars;
     }
+  }
+  if (free) {
+    moraeRead = free.morae;
+    charsRead = free.chars;
   }
   const firstShown = intervals.length ? intervals[0].a : 0;
   const lastShown = intervals.length ? intervals[intervals.length - 1].b : durationSec;
@@ -396,12 +419,26 @@ export async function analyzeVoice(input: AnalyzeInput, opts: AnalyzeOptions = {
   }
   if (cur) lastRun.set(cur.s, [cur.a, cur.b]);
   const sentences: SentenceStat[] = [];
+  const statCtx = { db, f0, centroid, speech, frameAt, frameTime, nFrames };
+  if (free) {
+    // 文字起こしの区切りごと：前の区切りの確定時刻の後の最初の発話から、この区切りの確定時刻まで
+    let prev = 0;
+    free.utterances.forEach((u, i) => {
+      if (!(u.end > prev) || !u.text.trim()) return;
+      const b = Math.min(durationSec, u.end);
+      const first = segments.find(([sa, sb]) => sb > prev && sa < b);
+      const a = first ? Math.max(prev, first[0]) : prev;
+      prev = b;
+      if (b - a < 0.3) return;
+      sentences.push(sentenceStat({ index: i, text: u.text.trim() }, a, b, u.morae, statCtx));
+    });
+  }
   for (const ref of input.sentences) {
     const run = lastRun.get(ref.index);
     if (!run) continue;
     const a = run[0] + lag;
     const b = Math.min(durationSec, run[1] + lag);
-    sentences.push(sentenceStat(ref, a, b, sentMorae.get(ref.index) ?? 0, { db, f0, centroid, speech, frameAt, frameTime, nFrames }));
+    sentences.push(sentenceStat(ref, a, b, sentMorae.get(ref.index) ?? 0, statCtx));
   }
 
   // ---- 文字起こし ----
@@ -410,6 +447,10 @@ export async function analyzeVoice(input: AnalyzeInput, opts: AnalyzeOptions = {
     : null;
 
   const articulation = speechSec > 0.5 && moraeRead > 0 ? moraeRead / speechSec : null;
+  const nucleiRate = speechSec > 0.5 ? nuclei / speechSec : null;
+  // 原稿のモーラ数に比べて話している量が明らかに多い（原稿を読まずに話した、表示が進まなかったなど）
+  const scriptMismatch =
+    !free && input.units.length > 0 && speechSec > 5 && nucleiRate !== null && nucleiRate > 2 && (articulation === null || articulation < Math.min(2, nucleiRate * 0.5));
   const speaking = readingSec > 0.5 && moraeRead > 0 ? moraeRead / readingSec : null;
   const snr = speechDb !== null ? speechDb - noiseFloor : null;
   const hnrMed = fin(median(readHnr));
@@ -459,8 +500,10 @@ export async function analyzeVoice(input: AnalyzeInput, opts: AnalyzeOptions = {
       articulationMoraPerSec: articulation === null ? null : r2(articulation),
       speakingMoraPerSec: speaking === null ? null : r2(speaking),
       charsPerMin: readingSec > 0.5 && charsRead > 0 ? Math.round((charsRead / readingSec) * 60) : null,
-      nucleiPerSec: speechSec > 0.5 ? r2(nuclei / speechSec) : null,
-      onsetLagSec: onsetLag,
+      nucleiPerSec: nucleiRate === null ? null : r2(nucleiRate),
+      onsetLagSec: free ? null : onsetLag,
+      basis: free ? 'transcript' : 'script',
+      ...(scriptMismatch ? { scriptMismatch: true } : {}),
     },
     transcript,
     intelligibility: { score: 0, components: [] },
@@ -769,7 +812,7 @@ export function scoreIntelligibility(r: VoiceReport, endingDrops: number[]): { s
       hint: '声と、話していないときの雑音の音量差。25dB 以上が目安です。',
     });
   }
-  if (r.rate.articulationMoraPerSec !== null) {
+  if (r.rate.articulationMoraPerSec !== null && !r.rate.scriptMismatch) {
     const [a, b] = IDEAL_MORA_PER_SEC;
     comps.push({
       key: 'rate',
@@ -777,7 +820,7 @@ export function scoreIntelligibility(r: VoiceReport, endingDrops: number[]): { s
       score: band(r.rate.articulationMoraPerSec, a, b, 2.5),
       weight: 20,
       value: `${r.rate.articulationMoraPerSec.toFixed(2)} モーラ/秒`,
-      hint: `間を除いた速さ。${a}〜${b} モーラ/秒を聞き取りやすい目安としています。`,
+      hint: `間を除いた速さ${r.rate.basis === 'transcript' ? '（文字起こしのモーラ数から計算）' : ''}。${a}〜${b} モーラ/秒を聞き取りやすい目安としています。`,
     });
   }
   if (r.pitch.hnrDb !== null) {

@@ -142,3 +142,65 @@ describe('読み込むファイルの大きさ', () => {
     expect(msg).toContain('音声だけ');
   });
 });
+
+describe('原稿どおりに読まずに話した録音', () => {
+  // 原稿は「おは」の 2 文字だけ。再生中は最初の文字を表示したまま、別の内容を 3 回話す
+  const text2 = 'おは';
+  const infos2 = analyzeText(text2, simpleDictionary);
+  const timing2 = computeTiming({ infos: infos2, overrides: {}, settings: DEFAULT_TIMING, mode: 'target', targetMs: 300000, baseMsPerMora: 150 });
+  const ctx2 = { scriptId: 's2', scriptTitle: '短い原稿', text: text2, infos: infos2, timing: timing2, maxChars: 1 };
+  const rep = 4.7;
+  const samples3 = concat([samples, samples, samples]);
+  const live = (transcript: RawTake['transcript'], mode: RawTake['transcribeMode']): RawTake => ({
+    ...raw(transcript),
+    samples: samples3,
+    events: [{ t: 0.3, char: 0 }],
+    info: { sampleRate: sr, method: 'worklet', deviceLabel: 'AirPods' },
+    transcribeMode: mode,
+  });
+
+  it('文字起こしが原稿と大きく違えば、自由に話した録音として文字起こしから速さを求める', async () => {
+    const segs = [0, 1, 2].flatMap((k) => [
+      { t: k * rep + 2.3, text: 'あいうえおかきくけこ', confidence: null },
+      { t: k * rep + 4.2, text: 'さしすせそたちつ', confidence: null },
+    ]);
+    const { take } = await buildTake(live(segs, 'local'), ctx2, deps, { saveAudio: false });
+    const r = take.report;
+    expect(r.rate.basis).toBe('transcript');
+    expect(r.rate.moraeRead).toBe(54);
+    // 18 モーラ／約 2.7 秒の発話 → 6〜8 モーラ/秒
+    expect(r.rate.articulationMoraPerSec!).toBeGreaterThan(5.5);
+    expect(r.rate.articulationMoraPerSec!).toBeLessThan(8.5);
+    expect(r.rate.onsetLagSec).toBeNull();
+    expect(r.transcript).toBeNull();
+    expect(r.intelligibility.components.some((c) => c.key === 'asr')).toBe(false);
+    expect(r.intelligibility.components.find((c) => c.key === 'rate')?.score).toBeGreaterThan(50);
+    // 発話ごとの記録（文字起こしの区切りごと）
+    expect(r.sentences.length).toBe(6);
+    expect(Math.abs(r.sentences[0].f0MedianHz! - 150)).toBeLessThan(3);
+    expect(Math.abs(r.sentences[1].f0MedianHz! - 210)).toBeLessThan(4);
+    const report = takeReportText(take);
+    expect(report).toContain('自由に話した録音として分析');
+    expect(report).toContain('発話ごとの記録');
+    expect(report).not.toContain('原稿との一致率（読み仮名で照合）');
+    expect(report).toContain('Bluetooth のマイク');
+  });
+
+  it('文字起こしがなくても、原稿に比べて話す量が明らかに多ければ速さを点数から除く', async () => {
+    const { take } = await buildTake(live([], 'off'), ctx2, deps, { saveAudio: false });
+    const r = take.report;
+    expect(r.rate.basis).toBe('script');
+    expect(r.rate.scriptMismatch).toBe(true);
+    expect(r.intelligibility.components.some((c) => c.key === 'rate')).toBe(false);
+    expect(takeReportText(take)).toContain('原稿どおりに読んでいないとみなし');
+  });
+
+  it('原稿どおりに読んだ録音は、これまでどおり原稿から速さを求める', async () => {
+    const { take } = await buildTake(raw([{ t: 0, text: 'あいうえおかきくけこ さしすせそたちつ', confidence: null }]), ctx, deps, {
+      saveAudio: false,
+      source: { kind: 'file', name: 'test.wav', size: 1000 },
+    });
+    expect(take.report.rate.basis).toBe('script');
+    expect(take.report.rate.scriptMismatch).toBeUndefined();
+  });
+});

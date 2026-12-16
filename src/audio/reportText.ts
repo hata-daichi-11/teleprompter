@@ -19,12 +19,33 @@ export function sourceText(t: Take): string {
 }
 
 export function timelineText(r: VoiceReport): string {
+  if (r.rate.basis === 'transcript') return '文字起こしの区切り（結果が確定した時刻）から求めた';
   const tl = r.timeline ?? 'display';
   return tl === 'display'
     ? '再生画面の表示の記録から求めた'
     : tl === 'estimated'
       ? '発話区間とモーラ数から推定した（原稿全体を読んだものとして）'
       : '原稿と対応付けていない';
+}
+
+/** 自由に話した録音・原稿どおりに読んでいない録音の注意書き */
+export function speechModeNote(r: VoiceReport): string | null {
+  if (r.rate.basis === 'transcript')
+    return '原稿どおりではなく自由に話した録音として分析しました（文字起こしが原稿と大きく違うため）。話す速さは文字起こしのモーラ数から求め、原稿との一致率は計算していません。';
+  if (r.rate.scriptMismatch)
+    return `表示した原稿（${Math.round(r.rate.moraeRead)} モーラ）に比べて話している量がずっと多いため、原稿どおりに読んでいないとみなし、話す速さを点数から除きました。自由に話す練習では、文字起こしを使うと話した内容から速さを測れます（「音節の速さ」は原稿によらない目安です）。`;
+  return null;
+}
+
+/** 録音の条件についての注意（Bluetooth のマイクなど） */
+export function micNotes(t: Take): string[] {
+  const notes: string[] = [];
+  const label = t.recorder?.deviceLabel ?? '';
+  if (/airpods|bluetooth|buds|headset|hands-?free|beats|wf-|wh-|jabra|bose/i.test(label))
+    notes.push('Bluetooth のマイク（イヤホン）は音声を電話並みの音質（高い音を含まない）で送るため、明るさ（スペクトル重心）・声の澄み具合が低めに、音量も小さめに出ます。ほかの録音と比べるときは同じマイクで録音してください。端末内蔵のマイクのほうが正確に測れます。');
+  if (t.report.loudness.speechDbfs !== null && t.report.loudness.speechDbfs < -40)
+    notes.push('録音の音量がかなり小さめです。マイクを口元に近づけるか、少し大きめの声で話すと、声の高さなどをより正確に測れます。');
+  return notes;
 }
 
 /** 人が読むための分析レポート（プレーンテキスト） */
@@ -39,6 +60,8 @@ export function takeReportText(t: Take): string {
   row('録音の長さ', `${r.durationSec.toFixed(2)} 秒`);
   row('録音の方法', sourceText(t));
   row('文の区間', timelineText(r));
+  const note = speechModeNote(r);
+  if (note) L.push('', ...wrap(`※ ${note}`).map((l) => `  ${l}`));
 
   h(`聞き取りやすさ（総合）　${r.intelligibility.score} / 100`);
   for (const c of r.intelligibility.components) row(c.label, `${c.value}　${c.score} 点（重み ${c.weight}）`);
@@ -73,13 +96,13 @@ export function takeReportText(t: Take): string {
   row('話す速さ（間を含む）', num(r.rate.speakingMoraPerSec, 2, 'モーラ/秒'));
   row('1 分あたりの文字数', num(r.rate.charsPerMin, 0, '字/分'));
   row('音節の速さ（音声のみから推定）', num(r.rate.nucleiPerSec, 2, '音節/秒'));
-  row('読んだモーラ数・文字数', `${num(r.rate.moraeRead, 0)} モーラ・${r.rate.charsRead} 字`);
+  row(r.rate.basis === 'transcript' ? '話したモーラ数・文字数（文字起こしから）' : '読んだモーラ数・文字数', `${num(r.rate.moraeRead, 0)} モーラ・${r.rate.charsRead} 字`);
   row('読んだ時間 / 発話 / 間', `${num(r.rate.readingSec, 2)} / ${num(r.rate.speechSec, 2)} / ${num(r.rate.pauseSec, 2, '秒')}`);
   row('間の回数・平均・最長', `${r.rate.pauseCount} 回・${num(r.rate.meanPauseSec, 2, '秒')}・${num(r.rate.longestPauseSec, 2, '秒')}`);
-  row('表示から声が出るまで', num(r.rate.onsetLagSec, 2, '秒'));
+  if (r.rate.basis !== 'transcript') row('表示から声が出るまで', num(r.rate.onsetLagSec, 2, '秒'));
 
   if (r.sentences.length) {
-    h(`文ごとの記録（区間は${timelineText(r)}もの）`);
+    h(`${r.rate.basis === 'transcript' ? '発話ごと' : '文ごと'}の記録（区間は${timelineText(r)}もの）`);
     r.sentences.forEach((s, i) => {
       L.push(`  ${i + 1}. ${s.text}`);
       L.push(
@@ -102,7 +125,8 @@ export function takeReportText(t: Take): string {
     if (tr.error) L.push(`  ${tr.error}`);
     if (tr.text) {
       L.push(...wrap(tr.text).map((l) => `  ${l}`));
-      if (r.transcript) {
+      if (r.rate.basis === 'transcript') L.push('', '  （自由に話した録音のため、原稿との一致率は計算していません）');
+      else if (r.transcript) {
         L.push('');
         row('原稿との一致率（読み仮名で照合）', `${(r.transcript.accuracy * 100).toFixed(1)} %（${r.transcript.n} 文字中 置換 ${r.transcript.sub}・脱落 ${r.transcript.del}・挿入 ${r.transcript.ins}）`);
         const diffs = tr.diff.filter((d) => d.op !== 'eq');
@@ -130,6 +154,7 @@ export function takeReportText(t: Take): string {
     row('サンプリング周波数', `${i.sampleRate} Hz`);
     row('自動音量調整 / 雑音除去 / エコー除去', `${onOff(i.autoGainControl)} / ${onOff(i.noiseSuppression)} / ${onOff(i.echoCancellation)}`);
   }
+  for (const n of micNotes(t)) L.push(...wrap(`※ ${n}`).map((l) => `  ${l}`));
   if (t.source?.kind === 'file') {
     row('ファイル', `${t.source.name}（${(t.source.size / 1024 / 1024).toFixed(2)} MB）`);
     row('分析したサンプリング周波数', `${r.sampleRate} Hz`);

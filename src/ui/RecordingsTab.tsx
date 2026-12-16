@@ -9,7 +9,7 @@ import { Button, Section, Select, Toggle } from './common';
 import { TimelineCharts } from './TimelineCharts';
 import { IconPlay } from './icons';
 import { diag, errorText } from '../diagnostics';
-import { framesCsv, segmentsCsv, sentencesCsv, sourceText, takeReportText, takesSummaryCsv, textBundle, timelineText, transcriptText } from '../audio/reportText';
+import { framesCsv, micNotes, segmentsCsv, sentencesCsv, sourceText, speechModeNote, takeReportText, takesSummaryCsv, textBundle, timelineText, transcriptText } from '../audio/reportText';
 import { ImportSection, type ImportRequest } from './ImportSection';
 
 const fmt = (v: number | null | undefined, digits = 0, unit = '') =>
@@ -331,8 +331,13 @@ function TakeReport({ repo, meta, prevId, onDeleted }: { repo: TakeRepository; m
             <p className="text-xs text-neutral-500">音声は保存されていません（分析結果のみ）。</p>
           )}
           <p className="text-xs text-neutral-500">
-            {sourceText(take)}・文の区間は{timelineText(r)}もの
+            {sourceText(take)}・{r.rate.basis === 'transcript' ? '発話' : '文'}の区間は{timelineText(r)}もの
           </p>
+          {[speechModeNote(r), ...micNotes(take)].filter(Boolean).map((n) => (
+            <p key={n} className="rounded-md bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-950/60 dark:text-amber-200" data-testid="take-note">
+              {n}
+            </p>
+          ))}
           <div className="flex flex-col gap-1.5 rounded-md bg-neutral-50 p-2 dark:bg-neutral-800/60" data-testid="text-export">
             <span className="text-xs font-semibold text-neutral-600 dark:text-neutral-300">文字データで書き出す（音声は含みません）</span>
             <div className="flex flex-wrap gap-2">
@@ -426,9 +431,9 @@ function TakeReport({ repo, meta, prevId, onDeleted }: { repo: TakeRepository; m
             ['音節の速さ（音声のみから推定）', fmt(r.rate.nucleiPerSec, 2, '音節/秒'), null],
             ['読んだ時間 / 発話 / 間', `${fmt(r.rate.readingSec, 1)} / ${fmt(r.rate.speechSec, 1)} / ${fmt(r.rate.pauseSec, 1, '秒')}`, null],
             ['間の回数・平均・最長', `${r.rate.pauseCount} 回・${fmt(r.rate.meanPauseSec, 2)}・${fmt(r.rate.longestPauseSec, 2, '秒')}`, null],
-            ['表示から声が出るまで', fmt(r.rate.onsetLagSec, 2, '秒'), null],
+            ...(r.rate.basis === 'transcript' ? [] : [['表示から声が出るまで', fmt(r.rate.onsetLagSec, 2, '秒'), null] as [string, string, null]]),
           ]}
-          note={`モーラ数は原稿の読み仮名（${fmt(r.rate.moraeRead, 0)} モーラ）から数えます。間を除いた速さ ${IDEAL_MORA_PER_SEC[0]}〜${IDEAL_MORA_PER_SEC[1]} モーラ/秒、または 250〜350 字/分が聞き取りやすい目安です。${MIN_PAUSE_SEC} 秒以上の無音を「間」として数えます。`}
+          note={`モーラ数は${r.rate.basis === 'transcript' ? '文字起こしの読み仮名' : '原稿の読み仮名'}（${fmt(r.rate.moraeRead, 0)} モーラ）から数えます。間を除いた速さ ${IDEAL_MORA_PER_SEC[0]}〜${IDEAL_MORA_PER_SEC[1]} モーラ/秒、または 250〜350 字/分が聞き取りやすい目安です。${MIN_PAUSE_SEC} 秒以上の無音を「間」として数えます。`}
         />
       </div>
 
@@ -504,12 +509,12 @@ function SentenceTable({ r }: { r: VoiceReport }) {
   const td = 'px-2 py-1 tabular-nums whitespace-nowrap text-right';
   if (!r.sentences.length) return null;
   return (
-    <Section title="文ごとの記録">
+    <Section title={r.rate.basis === 'transcript' ? '発話ごとの記録（文字起こしの区切り）' : '文ごとの記録'}>
       <div className="-mx-1 overflow-x-auto" data-allow-scroll>
         <table className="w-full text-sm" data-testid="sentence-table">
           <thead>
             <tr className="border-b border-neutral-200 dark:border-neutral-700">
-              <th className={th}>文</th>
+              <th className={th}>{r.rate.basis === 'transcript' ? '発話' : '文'}</th>
               <th className={th}>区間（秒）</th>
               <th className={th}>速さ（モーラ/秒）</th>
               <th className={th}>高さ（Hz）</th>
@@ -542,7 +547,9 @@ function SentenceTable({ r }: { r: VoiceReport }) {
         </table>
       </div>
       <p className="mt-2 text-xs text-neutral-500">
-        {r.timeline === 'estimated'
+        {r.rate.basis === 'transcript'
+          ? '区間は、文字起こしの結果が確定した時刻で区切ったものです（確定は話し終わりより少し遅れるため、境目は目安です）。'
+          : r.timeline === 'estimated'
           ? '区間は、表示の記録がないため、発話区間と原稿のモーラ数から推定したものです（文の境目は近くの間に合わせています）。'
           : '区間は、文字を表示した時刻に「表示から声が出るまで」の遅れを加えたものです。'}
         語尾の高さは文の最後 0.3 秒の高さと文全体の差（半音、↓ は下がる）、語尾の音量は文の最後の 4 分の 1 の音量の下がり幅です。
@@ -564,6 +571,7 @@ function TranscriptView({ take }: { take: Take }) {
           <p className="whitespace-pre-wrap rounded-md bg-neutral-50 p-2 dark:bg-neutral-800" data-testid="transcript-text">
             {tr.text}
           </p>
+          {take.report.rate.basis === 'transcript' && <p className="text-xs text-neutral-500">自由に話した録音のため、原稿との一致率は計算していません。</p>}
           {r && (
             <p>
               原稿との一致率（読み仮名で照合）：<b className="tabular-nums">{(r.accuracy * 100).toFixed(1)}%</b>
@@ -572,7 +580,7 @@ function TranscriptView({ take }: { take: Take }) {
               </span>
             </p>
           )}
-          {diff.length > 0 && (
+          {diff.length > 0 && take.report.rate.basis !== 'transcript' && (
             <details>
               <summary className="cursor-pointer select-none text-xs text-neutral-600 dark:text-neutral-400">読み仮名での照合結果を表示</summary>
               <p className="mt-1 break-all leading-7">
